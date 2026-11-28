@@ -410,6 +410,336 @@
 }
 
 /* ==========================================================================
+   2B. LIVE WEB PUSH & DEMO PANEL
+   ========================================================================== */
+
+.nc-push-panel {
+  background: var(--bg-surface);
+  border: 1px solid hsla(34, 92%, 50%, 0.3);
+  border-radius: var(--radius-xl);
+  padding: 1.15rem 1.4rem;
+  margin-bottom: 1.25rem;
+  box-shadow: var(--shadow-sm);
+}
+
+[data-theme="dark"] .nc-push-panel {
+  background: hsl(220, 22%, 10%);
+  border-color: hsla(34, 92%, 50%, 0.28);
+}
+
+.nc-push-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.nc-push-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.nc-push-icon-pod {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  background: hsla(34, 92%, 50%, 0.14);
+  border: 1px solid hsla(34, 92%, 50%, 0.35);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nc-push-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-push-title {
+  font-family: var(--font-heading);
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.nc-push-demo-badge {
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: hsla(195, 80%, 45%, 0.14);
+  border: 1px solid hsla(195, 80%, 45%, 0.35);
+  color: #0284c7;
+}
+
+[data-theme="dark"] .nc-push-demo-badge {
+  color: #38bdf8;
+}
+
+.nc-push-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.nc-push-diag-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-diag-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.nc-diag-pill--ok {
+  background: hsla(145, 55%, 45%, 0.12);
+  border-color: hsla(145, 55%, 45%, 0.35);
+  color: #10b981;
+}
+
+.nc-diag-pill--warn {
+  background: hsla(34, 92%, 50%, 0.12);
+  border-color: hsla(34, 92%, 50%, 0.35);
+  color: var(--accent-text);
+}
+
+.nc-diag-pill--muted {
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+
+.nc-push-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.nc-push-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.nc-push-box-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-push-step {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nc-push-box-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.nc-push-phone-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-push-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 170px;
+  display: flex;
+  align-items: center;
+}
+
+.nc-push-input-ico {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.nc-push-input {
+  width: 100%;
+  padding: 0.48rem 0.65rem 0.48rem 2rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  outline: none;
+}
+
+.nc-push-input--plain {
+  padding-left: 0.65rem;
+}
+
+.nc-push-input:focus {
+  border-color: var(--accent);
+}
+
+.nc-push-demo-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-push-demo-row2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-push-demo-row2 .nc-push-input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.nc-push-sev-select {
+  padding: 0.48rem 0.6rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.nc-btn--xs {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.72rem;
+}
+
+.nc-btn--push-primary {
+  background: var(--accent);
+  color: #ffffff;
+  padding: 0.48rem 0.9rem;
+  font-size: 0.76rem;
+}
+
+.nc-btn--push-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.nc-btn--push-send {
+  background: #dc2626;
+  color: #ffffff;
+  padding: 0.48rem 0.9rem;
+  font-size: 0.76rem;
+}
+
+.nc-btn--push-send:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.nc-push-sub-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nc-push-sub-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid hsla(145, 55%, 45%, 0.3);
+  flex-wrap: wrap;
+}
+
+.nc-push-sub-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.nc-push-perm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: hsla(145, 55%, 45%, 0.14);
+  color: #10b981;
+}
+
+.nc-push-sub-id code {
+  font-size: 0.69rem;
+  color: var(--text-primary);
+}
+
+.nc-push-empty-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.nc-push-feedback {
+  margin-top: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0.55rem 0.85rem;
+  border-radius: var(--radius-md);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.nc-push-feedback--ok {
+  background: hsla(145, 55%, 45%, 0.12);
+  border: 1px solid hsla(145, 55%, 45%, 0.35);
+  color: #10b981;
+}
+
+.nc-push-feedback--err {
+  background: hsla(0, 80%, 55%, 0.12);
+  border: 1px solid hsla(0, 80%, 55%, 0.35);
+  color: var(--sev-critical);
+}
+
+@media (max-width: 900px) {
+  .nc-push-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
    3. FILTER & SEARCH CONTROL STRIP
    ========================================================================== */
 

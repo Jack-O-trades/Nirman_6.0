@@ -31,6 +31,7 @@ const USERS = [
   {
     name: 'Maya Chen',
     email: 'maya.chen@riverdale.gov',
+    phone: '7848043864',
     role: 'community',
     department: 'Riverdale Community',
     reportsCount: 1,
@@ -38,6 +39,7 @@ const USERS = [
   {
     name: 'Jordan Lee',
     email: 'jordan.lee@hazardlens.io',
+    phone: '5550102002',
     role: 'reporter',
     department: 'Field Operations',
     reportsCount: 2,
@@ -45,6 +47,7 @@ const USERS = [
   {
     name: 'Sam Rivera',
     email: 'sam.rivera@hazardlens.io',
+    phone: '5550103003',
     role: 'verifier',
     department: 'Safety Compliance',
     reportsCount: 0,
@@ -52,6 +55,7 @@ const USERS = [
   {
     name: 'Alex Morgan',
     email: 'alex.morgan@hazardlens.io',
+    phone: '5550104004',
     role: 'corrector',
     department: 'Emergency Response',
     reportsCount: 0,

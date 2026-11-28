@@ -11,6 +11,7 @@ export default function LoginPage() {
   const [mode, setMode] = useState('signin') // 'signin' | 'signup'
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
@@ -35,6 +36,17 @@ export default function LoginPage() {
       setError('Please enter your email address.')
       return
     }
+    if (isSignUp) {
+      const digits = phone.replace(/\D/g, '')
+      if (!digits) {
+        setError('Phone number is mandatory for receiving live alerts.')
+        return
+      }
+      if (digits.length < 10 || digits.length > 15) {
+        setError('Please enter a valid 10–15 digit phone number (e.g. 7848043864).')
+        return
+      }
+    }
     if (!password) {
       setError('Please enter your password.')
       return
@@ -47,7 +59,7 @@ export default function LoginPage() {
     setSubmitting(true)
     try {
       if (isSignUp) {
-        await register({ name, email, password })
+        await register({ name, email, phone: phone.trim(), password })
       } else {
         await login({ email, password })
       }
@@ -119,6 +131,28 @@ export default function LoginPage() {
             autoComplete="email"
           />
         </div>
+
+        {isSignUp && (
+          <div className="login-field">
+            <label className="login-field-label" htmlFor="login-phone">
+              Phone number <span className="login-required-mark">*</span>
+            </label>
+            <input
+              id="login-phone"
+              className="input"
+              type="tel"
+              inputMode="tel"
+              required
+              placeholder="e.g. 7848043864"
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              autoComplete="tel"
+            />
+            <span className="login-field-hint">
+              Mandatory for live hazard &amp; Web Push alert delivery.
+            </span>
+          </div>
+        )}
 
         <div className="login-field">
           <label className="login-field-label" htmlFor="login-password">Password</label>

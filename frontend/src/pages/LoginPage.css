@@ -103,6 +103,16 @@
   color: var(--text-secondary);
 }
 
+.login-required-mark {
+  color: var(--text-danger, #ef4444);
+  font-weight: 700;
+}
+
+.login-field-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
 .login-submit-btn {
   width: 100%;
   justify-content: center;

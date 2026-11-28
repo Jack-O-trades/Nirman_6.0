@@ -8,6 +8,13 @@
 
 import Notification from '../models/Notification.js'
 import User from '../models/User.js'
+import { sendPushToUser } from './push.service.js'
+import {
+  isMongoConnected,
+  memFindUserById,
+  memGetAllUsers,
+  memCreateNotification,
+} from './memoryStore.service.js'
 
 // Reference to Socket.IO instance — set by server.js via setIO()
 let io = null
@@ -54,17 +61,47 @@ function shouldNotify(user, severity) {
  * Create and dispatch a notification.
  */
 export async function createNotification({ userId, type, title, body, alertId, severity }) {
-  const notif = await Notification.create({
-    userId,
-    type,
-    title,
-    body,
-    alertId,
-  })
+  const notif = isMongoConnected()
+    ? await Notification.create({
+        userId,
+        type,
+        title,
+        body,
+        alertId,
+      })
+    : memCreateNotification({
+        userId,
+        type,
+        title,
+        body,
+        alertId,
+      })
 
   // Emit via Socket.IO if connected
   if (io) {
     io.to(`user:${userId}`).emit('notification:new', notif.toFrontendJSON())
+  }
+
+  // Dispatch Web Push notification if user has push enabled
+  try {
+    const user = isMongoConnected()
+      ? await User.findById(userId).select('preferences.notifPush phone').lean()
+      : memFindUserById(userId)
+    if (user?.preferences?.notifPush !== false) {
+      sendPushToUser(userId, {
+        type,
+        title,
+        body,
+        alertId: alertId ? alertId.toString() : null,
+        severity: severity || 'medium',
+        url: alertId ? `/dashboard/alert/${alertId}` : '/dashboard/notifications',
+        tag: alertId ? `hazardlens-alert-${alertId}` : `hazardlens-notif-${notif._id}`,
+      }).catch(err => {
+        console.warn('Web Push dispatch error:', err.message)
+      })
+    }
+  } catch (err) {
+    console.warn('Web Push user lookup error:', err.message)
   }
 
   return notif
@@ -75,7 +112,7 @@ export async function createNotification({ userId, type, title, body, alertId, s
  */
 export async function notifyNewAlert(alert) {
   // Get all users (in production, filter by area/preferences)
-  const users = await User.find({})
+  const users = isMongoConnected() ? await User.find({}) : memGetAllUsers()
   const severity = alert.severity || 'medium'
 
   for (const user of users) {
@@ -96,7 +133,7 @@ export async function notifyNewAlert(alert) {
  * Notify relevant users when an alert is verified.
  */
 export async function notifyAlertVerified(alert, verifierName) {
-  const users = await User.find({})
+  const users = isMongoConnected() ? await User.find({}) : memGetAllUsers()
 
   for (const user of users) {
     await createNotification({
@@ -114,7 +151,7 @@ export async function notifyAlertVerified(alert, verifierName) {
  * Notify relevant users when an alert is corrected.
  */
 export async function notifyAlertCorrected(alert, correctorName) {
-  const users = await User.find({})
+  const users = isMongoConnected() ? await User.find({}) : memGetAllUsers()
 
   for (const user of users) {
     await createNotification({
