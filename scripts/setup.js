@@ -14,6 +14,24 @@ function run(cmd, args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
+function hasPip(python) {
+  const result = spawnSync(python.cmd, [...python.baseArgs, '-m', 'pip', '--version'], {
+    stdio: 'ignore',
+  })
+  return !result.error && result.status === 0
+}
+
+function ensurePip(python, cwd) {
+  if (hasPip(python)) return
+
+  console.log('[setup] pip is missing; bootstrapping it with ensurepip...')
+  run(python.cmd, [...python.baseArgs, '-m', 'ensurepip', '--upgrade'], cwd)
+  if (!hasPip(python)) {
+    console.error('[setup] Error: pip is still unavailable after running ensurepip.')
+    process.exit(1)
+  }
+}
+
 function stampPath(dir) {
   return path.join(dir, 'node_modules', '.hl-setup-stamp')
 }
@@ -74,6 +92,7 @@ function main() {
 
     if (!IF_MISSING || !hasRequiredModules) {
       console.log(`\n[setup] Installing hazardlens-ai Python dependencies via ${python.cmd} ${python.baseArgs.join(' ')}...`)
+      ensurePip(python, aiDir)
       run(python.cmd, [...python.baseArgs, '-m', 'pip', 'install', '-r', 'requirements.txt'], aiDir)
     }
   }
