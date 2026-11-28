@@ -1,6 +1,11 @@
 import jwt from 'jsonwebtoken'
 import User from '../models/User.js'
 import Admin from '../models/Admin.js'
+import {
+  isMongoConnected,
+  memFindUserById,
+  memFindAdminById,
+} from '../services/memoryStore.service.js'
 
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-hazardlens-s32-change-in-prod'
 
@@ -21,6 +26,15 @@ export function verifyToken(token) {
 }
 
 async function resolveAccount(decoded) {
+  if (!isMongoConnected()) {
+    if (decoded.accountType === 'admin') {
+      const admin = memFindAdminById(decoded.id)
+      return admin ? { account: admin, isAdminAccount: true } : null
+    }
+    const user = memFindUserById(decoded.id)
+    return user ? { account: user, isAdminAccount: false } : null
+  }
+
   if (decoded.accountType === 'admin') {
     const admin = await Admin.findById(decoded.id)
     return admin ? { account: admin, isAdminAccount: true } : null

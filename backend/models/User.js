@@ -14,6 +14,12 @@ const userSchema = new mongoose.Schema({
     lowercase: true,
     trim: true,
   },
+  phone: {
+    type: String,
+    required: true,
+    trim: true,
+    index: true,
+  },
   passwordHash: {
     type: String,
     required: true,

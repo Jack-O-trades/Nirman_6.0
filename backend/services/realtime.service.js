@@ -17,6 +17,7 @@
  */
 
 import { setIO } from './notification.service.js'
+import { setPushIO } from './push.service.js'
 
 let ioInstance = null
 
@@ -26,6 +27,7 @@ let ioInstance = null
 export function initRealtime(io) {
   ioInstance = io
   setIO(io)
+  setPushIO(io)
 
   io.on('connection', (socket) => {
     console.log(`Socket connected: ${socket.id}`)
@@ -35,6 +37,20 @@ export function initRealtime(io) {
       if (userId) {
         socket.join(`user:${userId}`)
         console.log(`  → ${socket.id} joined user:${userId}`)
+      }
+    })
+
+    // Client joins phone / permanent push subscription relay rooms
+    socket.on('join:phone', (phone) => {
+      const digits = String(phone || '').replace(/\D/g, '')
+      if (digits) {
+        socket.join(`phone:${digits}`)
+      }
+    })
+
+    socket.on('join:push-sub', (subscriptionId) => {
+      if (subscriptionId) {
+        socket.join(`push-sub:${subscriptionId}`)
       }
     })
 

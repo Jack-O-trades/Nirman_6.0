@@ -1,7 +1,12 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { ChevronLeft, Info, BarChart2, Save, Check, Camera, Mail, Building2 } from 'lucide-react'
+import { ChevronLeft, Info, BarChart2, Save, Check, Camera, Mail, Phone, Building2, BellRing } from 'lucide-react'
+import {
+  DEMO_PHONE_NUMBER,
+  subscribePermanentPush,
+  getStoredPushMeta,
+} from '../services/pushService'
 import './SettingsPage.css'
 
 /* ── Warning triangle icon (golden) ── */
@@ -95,21 +100,55 @@ const LANGUAGES = ['English', 'Spanish', 'Arabic', 'French']
 const SEV_LABELS = ['Low', 'Moderate', 'High', 'Extreme']
 
 export default function SettingsPage() {
-  const { user, preferences, updatePreferences } = useAuth()
+  const { user, token, preferences, updatePreferences, updateProfile } = useAuth()
   const navigate = useNavigate()
-
-
 
   /* ── Profile state ── */
   const [profileName,  setProfileName]  = useState(user?.name || '')
   const [profileEmail, setProfileEmail] = useState(user?.email || '')
+  const [profilePhone, setProfilePhone] = useState(user?.phone || '')
   const [profileDept,  setProfileDept]  = useState(user?.department || '')
   const [savedProfile, setSavedProfile] = useState(false)
+  const [pushMeta, setPushMeta] = useState(getStoredPushMeta)
+  const [pushBusy, setPushBusy] = useState(false)
+  const [pushFeedback, setPushFeedback] = useState('')
 
-  function handleSaveProfile(e) {
+  useEffect(() => {
+    if (!user) return
+    setProfileName(user.name || '')
+    setProfileEmail(user.email || '')
+    setProfilePhone(user.phone || '')
+    setProfileDept(user.department || '')
+  }, [user])
+
+  async function handleSaveProfile(e) {
     e.preventDefault()
+    await updateProfile({
+      name: profileName,
+      email: profileEmail,
+      phone: profilePhone,
+      department: profileDept,
+    })
     setSavedProfile(true)
     setTimeout(() => setSavedProfile(false), 2500)
+  }
+
+  async function handleEnableBrowserPush() {
+    setPushBusy(true)
+    setPushFeedback('')
+    try {
+      const res = await subscribePermanentPush({
+        phone: profilePhone || user?.phone || DEMO_PHONE_NUMBER,
+        token,
+      })
+      setPushMeta(res.subscription)
+      setPushFeedback(`Subscribed permanently (${res.subscription.subscriptionId})`)
+      updatePreferences({ notifPush: true })
+    } catch (err) {
+      setPushFeedback(err.message || 'Could not enable browser push')
+    } finally {
+      setPushBusy(false)
+    }
   }
 
   /* ── Alert + notification state ── */
@@ -297,6 +336,22 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="sp-field-group">
+                  <label className="sp-field-label" htmlFor="profile-phone">
+                    <Phone size={14} />
+                    Alert Phone Number
+                  </label>
+                  <input
+                    id="profile-phone"
+                    type="tel"
+                    className="sp-field-input"
+                    value={profilePhone}
+                    onChange={e => setProfilePhone(e.target.value)}
+                    placeholder="e.g. 7848043864"
+                    required
+                  />
+                </div>
+
+                <div className="sp-field-group">
                   <label className="sp-field-label" htmlFor="profile-dept">
                     <Building2 size={14} />
                     Department / Organization
@@ -441,6 +496,28 @@ export default function SettingsPage() {
                     <ChannelRow id="channel-push" icon={<PushIcon />} label="Push notifications" on={channels.push} onChange={() => toggleChannel('push')} />
                     <ChannelRow id="channel-sms" icon={<SMSIcon />} label="SMS fallback" on={channels.sms} onChange={() => toggleChannel('sms')} />
                     <ChannelRow id="channel-email" icon={<EmailIcon />} label="Email summary" on={channels.email} onChange={() => toggleChannel('email')} />
+                  </div>
+                  <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="sp-save-btn"
+                      style={{ marginBottom: 0, padding: '8px 12px', fontSize: '0.8rem' }}
+                      onClick={handleEnableBrowserPush}
+                      disabled={pushBusy}
+                    >
+                      <BellRing size={14} />
+                      {pushBusy
+                        ? 'Subscribing...'
+                        : pushMeta?.subscriptionId
+                          ? 'Refresh Permanent Web Push'
+                          : 'Allow Browser Web Push'}
+                    </button>
+                    {pushMeta?.subscriptionId && (
+                      <span className="sp-row-sub">
+                        Permanent ID: <code>{pushMeta.subscriptionId}</code> ({pushMeta.phone})
+                      </span>
+                    )}
+                    {pushFeedback && <span className="sp-row-sub">{pushFeedback}</span>}
                   </div>
                 </div>
 

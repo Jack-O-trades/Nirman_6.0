@@ -200,13 +200,13 @@ export function AuthProvider({ children }) {
     return normalized
   }, [persistSession])
 
-  const register = useCallback(async ({ name, email, password }) => {
+  const register = useCallback(async ({ name, email, phone, password }) => {
     let res
     try {
       res = await fetch(`${API_BASE_URL}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name, email, phone, password }),
       })
     } catch {
       throw new Error('Unable to reach authentication server. Check that the backend is running.')
