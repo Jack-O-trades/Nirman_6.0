@@ -2,7 +2,7 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, Map, Bell, PlusCircle, FileText,
   BarChart3, BookOpen, ClipboardList, Shield, User,
-  Settings, LogOut, X, ChevronRight
+  Settings, LogOut, X, ChevronRight, Video
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import './Sidebar.css'
@@ -91,6 +91,11 @@ export default function Sidebar({ isOpen, onClose }) {
         <NavLink to="/dashboard/live-map" className={({ isActive }) => `sidebar-link ${isActive ? 'sidebar-link--active' : ''}`}>
           <Map size={18} />
           <span>Live Map</span>
+        </NavLink>
+
+        <NavLink to="/dashboard/flood-cctv" className={({ isActive }) => `sidebar-link ${isActive ? 'sidebar-link--active' : ''}`}>
+          <Video size={18} />
+          <span>River CCTV Monitor</span>
         </NavLink>
 
         <NavLink to="/dashboard/notifications" className={({ isActive }) => `sidebar-link ${isActive ? 'sidebar-link--active' : ''}`}>
