@@ -10,7 +10,10 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['vite.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
+      devOptions: {
+        enabled: true,
+      },
+      includeAssets: ['vite.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'push-sw.js'],
       manifest: {
         name: 'HazardLens — Disaster Intelligence',
         short_name: 'HazardLens',
@@ -35,6 +38,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Include Web Push event handlers inside the active Workbox service worker
+        importScripts: ['/push-sw.js'],
         // Precache the App Shell (HTML, CSS, JS, static assets)
 
 

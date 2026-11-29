@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import {
-  ArrowLeft, Settings, Mail, Building2, FileText, CalendarDays,
+  ArrowLeft, Settings, Mail, Phone, Building2, FileText, CalendarDays,
   CheckCircle2, Clock, ClipboardCheck
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
@@ -75,9 +75,10 @@ export default function ProfilePage() {
           <div className="profile-card">
             <h3 className="profile-card-title">Account details</h3>
             <div className="profile-info-grid">
-              <InfoRow icon={Mail}        label="Email"      value={user.email || 'Not provided'} />
-              <InfoRow icon={Building2}   label="Department" value={user.department || 'Not provided'} />
-              <InfoRow icon={FileText}    label="Reports"    value={user.reportsCount ?? 0} />
+              <InfoRow icon={Mail}        label="Email"       value={user.email || 'Not provided'} />
+              <InfoRow icon={Phone}       label="Alert Phone" value={user.phone || 'Not provided'} />
+              <InfoRow icon={Building2}   label="Department"  value={user.department || 'Not provided'} />
+              <InfoRow icon={FileText}    label="Reports"     value={user.reportsCount ?? 0} />
               <InfoRow
                 icon={CalendarDays}
                 label="Joined"
