@@ -8,28 +8,47 @@ const PYTHON_AI_URL = process.env.PYTHON_AI_URL || 'http://localhost:8000'
 // Helper: Haversine distance in meters
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3; // metres
-  const phi1 = lat1 * Math.PI/180;
-  const phi2 = lat2 * Math.PI/180;
-  const dPhi = (lat2-lat1) * Math.PI/180;
-  const dLambda = (lon2-lon1) * Math.PI/180;
+  const phi1 = lat1 * Math.PI / 180;
+  const phi2 = lat2 * Math.PI / 180;
+  const dPhi = (lat2 - lat1) * Math.PI / 180;
+  const dLambda = (lon2 - lon1) * Math.PI / 180;
 
-  const a = Math.sin(dPhi/2) * Math.sin(dPhi/2) +
-            Math.cos(phi1) * Math.cos(phi2) *
-            Math.sin(dLambda/2) * Math.sin(dLambda/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  const a = Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) *
+    Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
+}
+
+// Helper: Shortest distance in meters from point P to line segment A-B
+function pointToSegmentDistanceMeters(pLat, pLng, aLat, aLng, bLat, bLng) {
+  const cosLat = Math.cos(((aLat + bLat + pLat) / 3) * Math.PI / 180);
+  const mPerDegLat = 111132.92;
+  const mPerDegLng = 111412.84 * cosLat;
+
+  const bx = (bLng - aLng) * mPerDegLng;
+  const by = (bLat - aLat) * mPerDegLat;
+  const px = (pLng - aLng) * mPerDegLng;
+  const py = (pLat - aLat) * mPerDegLat;
+
+  const ab2 = bx * bx + by * by;
+  const t = ab2 === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / ab2));
+
+  const closestLng = aLng + t * (bLng - aLng);
+  const closestLat = aLat + t * (bLat - aLat);
+  return getDistanceMeters(pLat, pLng, closestLat, closestLng);
 }
 
 // Helper: calculate bearing from pt1 to pt2
 function calculateHeading(lat1, lon1, lat2, lon2) {
-  const phi1 = lat1 * Math.PI/180;
-  const phi2 = lat2 * Math.PI/180;
-  const lambda1 = lon1 * Math.PI/180;
-  const lambda2 = lon2 * Math.PI/180;
-  
+  const phi1 = lat1 * Math.PI / 180;
+  const phi2 = lat2 * Math.PI / 180;
+  const lambda1 = lon1 * Math.PI / 180;
+  const lambda2 = lon2 * Math.PI / 180;
+
   const y = Math.sin(lambda2 - lambda1) * Math.cos(phi2);
   const x = Math.cos(phi1) * Math.sin(phi2) -
-            Math.sin(phi1) * Math.cos(phi2) * Math.cos(lambda2 - lambda1);
+    Math.sin(phi1) * Math.cos(phi2) * Math.cos(lambda2 - lambda1);
   const theta = Math.atan2(y, x);
   return (theta * 180 / Math.PI + 360) % 360;
 }
@@ -38,13 +57,13 @@ function calculateHeading(lat1, lon1, lat2, lon2) {
 function calculateDestinationPoint(lat, lon, distanceMeters, bearingDegrees) {
   const R = 6371e3;
   const d = distanceMeters;
-  const phi1 = lat * Math.PI/180;
-  const lambda1 = lon * Math.PI/180;
-  const theta = bearingDegrees * Math.PI/180;
-  
-  const phi2 = Math.asin(Math.sin(phi1)*Math.cos(d/R) + Math.cos(phi1)*Math.sin(d/R)*Math.cos(theta));
-  const lambda2 = lambda1 + Math.atan2(Math.sin(theta)*Math.sin(d/R)*Math.cos(phi1), Math.cos(d/R)-Math.sin(phi1)*Math.sin(phi2));
-  
+  const phi1 = lat * Math.PI / 180;
+  const lambda1 = lon * Math.PI / 180;
+  const theta = bearingDegrees * Math.PI / 180;
+
+  const phi2 = Math.asin(Math.sin(phi1) * Math.cos(d / R) + Math.cos(phi1) * Math.sin(d / R) * Math.cos(theta));
+  const lambda2 = lambda1 + Math.atan2(Math.sin(theta) * Math.sin(d / R) * Math.cos(phi1), Math.cos(d / R) - Math.sin(phi1) * Math.sin(phi2));
+
   return {
     lat: phi2 * 180 / Math.PI,
     lng: lambda2 * 180 / Math.PI
@@ -57,9 +76,9 @@ function findClosestPointToHazard(routeGeometry, hazardCenter) {
   let closestCoord = null;
   let closestIdx = -1;
   const coords = routeGeometry.coordinates;
-  for(let i=0; i<coords.length; i++) {
+  for (let i = 0; i < coords.length; i++) {
     const d = getDistanceMeters(coords[i][1], coords[i][0], hazardCenter.lat, hazardCenter.lng);
-    if(d < minD) {
+    if (d < minD) {
       minD = d;
       closestCoord = coords[i];
       closestIdx = i;
@@ -70,53 +89,78 @@ function findClosestPointToHazard(routeGeometry, hazardCenter) {
 
 // Helper: Check if waypoint is safe
 function isPointSafeFromHazards(ptLng, ptLat, hazards) {
-    if (!hazards || hazards.length === 0) return true;
-    for (const hazard of hazards) {
-      const hazardRadius = hazard.radius_m || 200;
-      const d = getDistanceMeters(ptLat, ptLng, hazard.center.lat, hazard.center.lng);
-      if (d <= hazardRadius) {
-        return false;
-      }
-    }
-    return true;
-}
-
-// Helper: Evaluate route safety & clearance distance from hazards
-function evaluateRouteSafety(routeGeometry, hazards) {
-  if (!hazards || hazards.length === 0) return { isSafe: true, minDistance: 99999, hazardHits: 0 };
-  
-  let minDistance = Infinity;
-  let hazardHits = 0;
-  
-  for (const coord of routeGeometry.coordinates) {
-    const [lng, lat] = coord;
-    for (const hazard of hazards) {
-      const d = getDistanceMeters(lat, lng, hazard.center.lat, hazard.center.lng);
-      if (d < minDistance) minDistance = d;
-      // Street clearance threshold (100 meters)
-      const clearRadius = Math.min(hazard.radius_m || 150, 100);
-      if (d <= clearRadius) {
-        hazardHits++;
-      }
+  if (!hazards || hazards.length === 0) return true;
+  for (const hazard of hazards) {
+    const hazardRadius = hazard.radius_m || 200;
+    const d = getDistanceMeters(ptLat, ptLng, hazard.center.lat, hazard.center.lng);
+    if (d <= hazardRadius) {
+      return false;
     }
   }
-  
+  return true;
+}
+
+// Helper: Evaluate route safety & clearance distance from hazards across every segment
+function evaluateRouteSafety(routeGeometry, hazards) {
+  if (!hazards || hazards.length === 0) return { isSafe: true, minDistance: 99999, hazardHits: 0 };
+
+  const coords = routeGeometry?.coordinates || [];
+  if (coords.length === 0) return { isSafe: false, minDistance: 0, hazardHits: 1 };
+
+  let minDistance = Infinity;
+  let hazardHits = 0;
+
+  for (const hazard of hazards) {
+    const clearRadius = hazard.radius_m || 200;
+    let hazardMinDist = Infinity;
+
+    if (coords.length === 1) {
+      hazardMinDist = getDistanceMeters(coords[0][1], coords[0][0], hazard.center.lat, hazard.center.lng);
+    } else {
+      for (let i = 0; i < coords.length - 1; i++) {
+        const [aLng, aLat] = coords[i];
+        const [bLng, bLat] = coords[i + 1];
+        const d = pointToSegmentDistanceMeters(
+          hazard.center.lat,
+          hazard.center.lng,
+          aLat,
+          aLng,
+          bLat,
+          bLng
+        );
+        if (d < hazardMinDist) hazardMinDist = d;
+      }
+    }
+
+    if (hazardMinDist < minDistance) minDistance = hazardMinDist;
+    if (hazardMinDist <= clearRadius) {
+      hazardHits++;
+    }
+  }
+
   return {
     isSafe: hazardHits === 0,
-    minDistance: minDistance,
-    hazardHits: hazardHits
+    minDistance,
+    hazardHits
   };
 }
 
-// Helper: Check duplicate candidates
+// Helper: Check duplicate candidates (compare both distance and midpoint coordinate)
 function isDuplicateRoute(existingRoutes, newRoute) {
-  return existingRoutes.some(r => Math.abs(r.distance - newRoute.distance) < 5);
+  const newCoords = newRoute.geometry?.coordinates || [];
+  const newMid = newCoords[Math.floor(newCoords.length / 2)] || [0, 0];
+  return existingRoutes.some(r => {
+    if (Math.abs(r.distance - newRoute.distance) >= 5) return false;
+    const rCoords = r.geometry?.coordinates || [];
+    const rMid = rCoords[Math.floor(rCoords.length / 2)] || [0, 0];
+    return getDistanceMeters(rMid[1], rMid[0], newMid[1], newMid[0]) < 25;
+  });
 }
 
 router.get('/', async (req, res) => {
   try {
     const { startLng, startLat, endLng, endLat, hazardLng, hazardLat, profile = 'foot' } = req.query
-    
+
     if (!startLng || !startLat || !endLng || !endLat) {
       return res.status(400).json({ error: 'Missing start or end coordinates' })
     }
@@ -125,14 +169,14 @@ router.get('/', async (req, res) => {
 
     // 1. Fetch Candidates from OSRM
     const osrmUrl = `http://router.project-osrm.org/route/v1/${profile}/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson&steps=true&alternatives=true`
-    
+
     const response = await fetch(osrmUrl)
     if (!response.ok) {
       throw new Error(`OSRM responded with status: ${response.status}`)
     }
-    
+
     const data = await response.json()
-    
+
     if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) {
       return res.status(404).json({ error: 'No route found' })
     }
@@ -149,7 +193,7 @@ router.get('/', async (req, res) => {
           }
           hazardList.push(h);
         }
-      } catch(e) { console.warn('Failed to parse hazards array', e) }
+      } catch (e) { console.warn('Failed to parse hazards array', e) }
     } else if (hazardLng && hazardLat) {
       hazardList.push({
         id: "hazard_1",
@@ -178,13 +222,15 @@ router.get('/', async (req, res) => {
         const pt = originalRoute.geometry.coordinates[closestIdx];
         routeHeading = calculateHeading(prev[1], prev[0], pt[1], pt[0]);
       }
-      
+
       const perp1 = (routeHeading + 90) % 360;
       const perp2 = (routeHeading + 270) % 360;
-      
-      const distances = [350, 650, 950];
+
+      const distances = [350, 650, 1000, 1500];
       const detours = [];
       for (const d of distances) {
+        detours.push(calculateDestinationPoint(hLat, hLng, d, perp1));
+        detours.push(calculateDestinationPoint(hLat, hLng, d, perp2));
         detours.push(calculateDestinationPoint(closestCoord[1], closestCoord[0], d, perp1));
         detours.push(calculateDestinationPoint(closestCoord[1], closestCoord[0], d, perp2));
       }
@@ -194,25 +240,31 @@ router.get('/', async (req, res) => {
       detours.push({ lat: hLat - 0.005, lng: hLng - 0.005 });
       detours.push({ lat: hLat + 0.005, lng: hLng - 0.005 });
       detours.push({ lat: hLat - 0.005, lng: hLng + 0.005 });
-      detours.push({ lat: hLat + 0.008, lng: hLng });
-      detours.push({ lat: hLat - 0.008, lng: hLng });
+      detours.push({ lat: hLat + 0.009, lng: hLng });
+      detours.push({ lat: hLat - 0.009, lng: hLng });
 
-      for (const wp of detours) {
-        if (allRoutes.length >= 6) break;
-
-        const wpString = `${wp.lng.toFixed(6)},${wp.lat.toFixed(6)}`;
-        const detourUrl = `http://router.project-osrm.org/route/v1/${profile}/${startLng},${startLat};${wpString};${endLng},${endLat}?overview=full&geometries=geojson&steps=true`
-        try {
-          const dRes = await fetch(detourUrl)
-          const dData = await dRes.json()
-          
-          if (dData.code === 'Ok' && dData.routes && dData.routes.length > 0) {
-            const newRoute = dData.routes[0]
-            if (!isDuplicateRoute(allRoutes, newRoute)) {
-              allRoutes.push(newRoute)
+      // Query all detour candidates in parallel so we never stop early before finding safe paths
+      const detourResults = await Promise.all(
+        detours.map(async (wp) => {
+          const wpString = `${wp.lng.toFixed(6)},${wp.lat.toFixed(6)}`;
+          const detourUrl = `http://router.project-osrm.org/route/v1/${profile}/${startLng},${startLat};${wpString};${endLng},${endLat}?overview=full&geometries=geojson&steps=true`;
+          try {
+            const dRes = await fetch(detourUrl);
+            const dData = await dRes.json();
+            if (dData.code === 'Ok' && dData.routes?.length > 0) {
+              return dData.routes[0];
             }
+          } catch {
+            // ignore individual detour fetch failures
           }
-        } catch(e) { /* ignore detour fetch failures */ }
+          return null;
+        })
+      );
+
+      for (const newRoute of detourResults) {
+        if (newRoute && !isDuplicateRoute(allRoutes, newRoute)) {
+          allRoutes.push(newRoute);
+        }
       }
     }
 
@@ -234,14 +286,10 @@ router.get('/', async (req, res) => {
 
     // Sort candidate routes: Safe routes first (ordered by shortest distance), then unsafe routes
     const safeCandidates = evaluatedRoutes.filter(r => r.isSafe).sort((a, b) => a.distance_m - b.distance_m);
-    const unsafeCandidates = evaluatedRoutes.filter(r => !r.isSafe).sort((a, b) => b.hazardHits - a.hazardHits);
+    const unsafeCandidates = evaluatedRoutes.filter(r => !r.isSafe).sort((a, b) => a.minDistance - b.minDistance);
 
-    // If OSRM detours couldn't clear the hazard completely, pick the route with MAXIMUM clearance distance from hazard
-    let bestSafeCandidate = safeCandidates.length > 0 ? safeCandidates[0] : null;
-    if (!bestSafeCandidate && evaluatedRoutes.length > 0) {
-      const sortedByClearance = [...evaluatedRoutes].sort((a, b) => b.minDistance - a.minDistance);
-      bestSafeCandidate = sortedByClearance[0];
-    }
+    // Strict safety: never force an intersecting route into recommended_route
+    const bestSafeCandidate = safeCandidates.length > 0 ? safeCandidates[0] : null;
 
     // Format output
     const recommendedFormatted = bestSafeCandidate ? {
@@ -250,12 +298,12 @@ router.get('/', async (req, res) => {
       distance: bestSafeCandidate.distance_m,
       duration: bestSafeCandidate.duration_s,
       score: 0.95,
-      hazardExposure: bestSafeCandidate.hazardHits > 0 ? 0.2 : 0.0,
+      hazardExposure: 0.0,
       safety: 'safe',
       steps: bestSafeCandidate.steps
     } : null;
 
-    const alternativesFormatted = safeCandidates.slice(1, 3).map(r => ({
+    const alternativesFormatted = safeCandidates.slice(1, 5).map(r => ({
       id: r.id,
       geometry: r.geometry,
       distance: r.distance_m,
@@ -283,11 +331,11 @@ router.get('/', async (req, res) => {
       unsafe_routes: unsafeFormatted,
       hazards: hazardList
     });
-    
+
   } catch (err) {
     console.error('Routing error:', err)
     console.warn('[ROUTING FALLBACK] Public OSRM server is offline or unreachable. Triggering mock routing fallback...')
-    
+
     try {
       const sLng = parseFloat(startLng)
       const sLat = parseFloat(startLat)
@@ -295,9 +343,9 @@ router.get('/', async (req, res) => {
       const eLat = parseFloat(endLat)
       const hLng = hazardLng ? parseFloat(hazardLng) : 85.8395
       const hLat = hazardLat ? parseFloat(hazardLat) : 20.2858
-      
+
       const dist = getDistanceMeters(sLat, sLng, eLat, eLng)
-      
+
       const mockSafeRoute = {
         id: "osrm_mock_safe",
         distance: dist * 1.15,
@@ -340,7 +388,7 @@ router.get('/', async (req, res) => {
           { name: "Direct Path", distance: dist, duration: dist / 10, instruction: "DANGER: Path passes directly through flooded zone" }
         ]
       }
-      
+
       return res.json({
         recommended_route: mockSafeRoute,
         alternatives: [],
