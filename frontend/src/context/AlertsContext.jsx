@@ -63,44 +63,58 @@ export function AlertsProvider({ children }) {
       const targetAlert = currentAlerts[alertIdx]
       const { lat, lng } = targetAlert.coordinates || { lat: 45.523, lng: -122.676 }
 
-      // 1. Fetch weather from Open-Meteo
+      // 1. Fetch real-time weather from Open-Meteo
       let weatherData = null
-      let weatherScore = 50 // baseline
+      let weatherScore = 0
       try {
-        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,precipitation,weather_code`)
+        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m`)
         if (res.ok) {
           const data = await res.json()
           if (data.current) {
+            const code = data.current.weather_code
+            const precip = Number(data.current.precipitation || 0)
+            const windSpeed = Math.round(Number(data.current.wind_speed_10m || 0))
+            const rainCodes = [51,53,55,56,57,61,63,65,66,67,80,81,82,95,96,99]
+            const isRaining = rainCodes.includes(code) || precip > 0
+            const isWindy = windSpeed >= 25
+
+            let condition = 'Clear Sky'
+            if ([95, 96, 99].includes(code)) condition = 'Thunderstorm'
+            else if ([61, 63, 65, 66, 67, 80, 81, 82].includes(code) || precip > 0) condition = 'Raining'
+            else if ([51, 53, 55, 56, 57].includes(code)) condition = 'Drizzle'
+            else if ([45, 48].includes(code)) condition = 'Foggy'
+            else if ([1, 2, 3].includes(code)) condition = 'Cloudy'
+            if (isWindy) condition = `${condition} · Windy`
+
             weatherData = {
               temp: Math.round(data.current.temperature_2m),
               humidity: data.current.relative_humidity_2m,
-              precipitation: data.current.precipitation,
-              code: data.current.weather_code
+              precipitation: precip,
+              windSpeed,
+              code,
+              condition,
             }
-            const code = weatherData.code
-            const rainCodes = [51,53,55,61,63,65,80,81,82,95,96,99]
-            const isRaining = rainCodes.includes(code) || weatherData.precipitation > 0
 
             if (targetAlert.type === 'river') {
-              weatherScore = isRaining ? Math.min(75 + Math.round(weatherData.precipitation * 2), 95) : 40
+              weatherScore = isRaining ? Math.min(75 + Math.round(precip * 2), 95) : 0
             } else if (targetAlert.type === 'fire') {
               const temp = weatherData.temp
               const hum = weatherData.humidity
               if (temp > 30 && hum < 45) {
                 weatherScore = 85
               } else if (isRaining) {
-                weatherScore = 20
+                weatherScore = 0
               } else {
-                weatherScore = 50
+                weatherScore = 35
               }
             } else if (targetAlert.type === 'seismic') {
-              weatherScore = weatherData.precipitation > 5 ? 80 : 50
+              weatherScore = precip > 5 ? 80 : 0
             } else if (targetAlert.type === 'weather') {
-              weatherScore = isRaining ? 90 : 30
+              weatherScore = isRaining ? 90 : isWindy ? 65 : 0
             } else if (targetAlert.type === 'infrastructure') {
-              weatherScore = isRaining ? 60 : 50
+              weatherScore = isRaining ? 60 : 0
             } else {
-              weatherScore = 50
+              weatherScore = isRaining ? 60 : 0
             }
           }
         }

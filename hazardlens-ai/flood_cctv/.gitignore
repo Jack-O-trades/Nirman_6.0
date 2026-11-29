@@ -1,0 +1,15 @@
+# Keep large datasets, model weights, venvs, and runtime artifacts out of Git
+.venv/
+__pycache__/
+*.pyc
+.env
+checkpoints/*
+!checkpoints/README.md
+datasets/raw/*
+datasets/processed/*
+!datasets/README.md
+!checkpoints/README.md
+outputs/frames/*
+outputs/masks/*
+outputs/visualizations/*
+outputs/reports/*

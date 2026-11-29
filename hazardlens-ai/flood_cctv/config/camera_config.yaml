@@ -1,0 +1,40 @@
+# Camera-Specific ROI & Reference Calibration Profiles
+# Normalized polygon coordinates [x, y] in range [0.0, 1.0]
+# Excludes sky, overlays, timestamps, and unrelated structures.
+
+cameras:
+  camera_001:
+    name: "Riverdale Bridge North CCTV"
+    location: "Riverdale Main Channel"
+    default_analysis_mode: "roi_based"
+    calibrated_max_water_pixels: 180000
+    roi_polygon_normalized:
+      - [0.05, 0.25]
+      - [0.95, 0.25]
+      - [0.95, 0.92]
+      - [0.05, 0.92]
+    exclude_top_banner_ratio: 0.12
+
+  camera_002:
+    name: "Eastvale Weir Station CCTV"
+    location: "Eastvale Spillway"
+    default_analysis_mode: "reference_normalized"
+    calibrated_max_water_pixels: 150000
+    roi_polygon_normalized:
+      - [0.08, 0.30]
+      - [0.92, 0.30]
+      - [0.92, 0.90]
+      - [0.08, 0.90]
+    exclude_top_banner_ratio: 0.10
+
+  default:
+    name: "Generic River CCTV"
+    location: "Unassigned Sector"
+    default_analysis_mode: "roi_based"
+    calibrated_max_water_pixels: 160000
+    roi_polygon_normalized:
+      - [0.05, 0.22]
+      - [0.95, 0.22]
+      - [0.95, 0.93]
+      - [0.05, 0.93]
+    exclude_top_banner_ratio: 0.10

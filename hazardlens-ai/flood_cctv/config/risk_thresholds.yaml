@@ -1,0 +1,47 @@
+# Experimental River CCTV Flood Hazard Thresholds (Research-Based)
+# Reference: WestChaeVI/Flood_Hazard_Level_Classification
+# IMPORTANT: These thresholds are experimental research baselines and
+# NOT official government flood warnings.
+
+default_thresholds:
+  normal:
+    min_percent: 0.0
+    max_percent: 14.0
+    label: "NORMAL"
+    description: "Water-area score below 14%"
+  attention:
+    min_percent: 14.0
+    max_percent: 21.0
+    label: "ATTENTION"
+    description: "Water-area score 14% to below 21%"
+  caution:
+    min_percent: 21.0
+    max_percent: 28.0
+    label: "CAUTION"
+    description: "Water-area score 21% to below 28%"
+  warning:
+    min_percent: 28.0
+    max_percent: 35.0
+    label: "WARNING"
+    description: "Water-area score 28% to below 35%"
+  alert:
+    min_percent: 35.0
+    max_percent: 100.0
+    label: "ALERT"
+    description: "Water-area score 35% and above"
+
+# Optional per-camera threshold overrides
+camera_overrides:
+  camera_002:
+    attention:
+      min_percent: 12.0
+      max_percent: 19.0
+    caution:
+      min_percent: 19.0
+      max_percent: 26.0
+    warning:
+      min_percent: 26.0
+      max_percent: 33.0
+    alert:
+      min_percent: 33.0
+      max_percent: 100.0

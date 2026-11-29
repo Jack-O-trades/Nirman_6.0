@@ -35,6 +35,7 @@ import ConfidenceScoresPage from './pages/ConfidenceScoresPage'
 import WeatherSourcesPage from './pages/WeatherSourcesPage'
 import CommunityReportingPage from './pages/CommunityReportingPage'
 import EmergencyKitPage from './pages/EmergencyKitPage'
+import FloodCctvPage from './pages/FloodCctvPage'
 
 function ProtectedRoute({ children, requireCap }) {
   const { user, caps } = useAuth()
@@ -62,6 +63,7 @@ function AppRoutes() {
       <Route path="/dashboard" element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
         <Route index element={<DashboardPage />} />
         <Route path="live-map" element={<LiveMapPage />} />
+        <Route path="flood-cctv" element={<FloodCctvPage />} />
         <Route path="alert/:id" element={<AlertDetailPage />} />
         <Route path="alert/:id/correct" element={<ProtectedRoute requireCap="canCorrect"><CorrectionPage /></ProtectedRoute>} />
         <Route path="notifications" element={<NotificationCenter />} />

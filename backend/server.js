@@ -17,6 +17,7 @@ import routingRoutes from './routes/routing.routes.js'
 import demoRoutes from './routes/demo.routes.js'
 import sheltersRoutes from './routes/shelters.routes.js'
 import reliefCampsRoutes from './routes/relief-camps.routes.js'
+import floodCctvRoutes from './routes/flood-cctv.routes.js'
 
 // Services
 import { initRealtime } from './services/realtime.service.js'
@@ -50,6 +51,7 @@ app.use('/api/routes', routingRoutes)
 app.use('/api/demo', demoRoutes)
 app.use('/api/shelters', sheltersRoutes)
 app.use('/api/relief-camps', reliefCampsRoutes)
+app.use('/api/flood-cctv', floodCctvRoutes)
 
 // Health check
 app.get('/api/health', (_req, res) => {

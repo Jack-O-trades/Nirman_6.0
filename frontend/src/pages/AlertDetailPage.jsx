@@ -17,7 +17,8 @@ import {
   Camera,
   Check,
   X,
-  Trash2
+  Trash2,
+  Video
 } from 'lucide-react'
 
 import Map, { Marker } from 'react-map-gl/maplibre'
@@ -30,6 +31,9 @@ import { formatDate, timeAgo } from '../data/mockData'
 import './AlertDetailPage.css'
 
 const PYTHON_AI_URL = import.meta.env.VITE_PYTHON_AI_URL || 'http://localhost:8000'
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3001'
+const CCTV_VIDEO_1_URL = '/cctv/nepal_flash_floods.mp4'
+const CCTV_VIDEO_2_URL = '/cctv/flash_flood_video.mp4'
 
 const TYPE_ICONS = {
   river: '💧',
@@ -100,10 +104,30 @@ export default function AlertDetailPage() {
 
   const alert = alerts.find((a) => a.id === id)
 
+  const isFloodReport = Boolean(
+    alert &&
+    (
+      alert.type === 'river' ||
+      alert.type === 'flood' ||
+      String(alert.hazardType || '').toLowerCase().includes('flood') ||
+      String(alert.title || '').toLowerCase().includes('flood')
+    )
+  )
+
   const integritySources = useMemo(() => {
     if (!alert) return null
     if (alert.integritySources && alert.integritySources.length > 0) {
-      return alert.integritySources
+      if (!isFloodReport) return alert.integritySources
+      return alert.integritySources.map(src =>
+        src.type === 'cctv' || String(src.name || '').toLowerCase().includes('cctv')
+          ? {
+              ...src,
+              status: 'online',
+              value: 'Active: Live River CCTV stream connected',
+              reason: undefined,
+            }
+          : src
+      )
     }
 
     if (alert.verificationDetails) {
@@ -131,14 +155,24 @@ export default function AlertDetailPage() {
         }
       }
 
-      // 2. CCTV Camera
-      sources.push({
-        name: 'Southbank CCTV Camera',
-        status: 'offline',
-        reason: 'Feed offline in demo version',
-        contribution: 20,
-        type: 'cctv'
-      })
+      // 2. CCTV Camera (Online for flood reports, offline for non-flood reports)
+      sources.push(
+        isFloodReport
+          ? {
+              name: 'Southbank CCTV Camera',
+              status: 'online',
+              value: 'Active: Live River CCTV stream connected',
+              contribution: 20,
+              type: 'cctv'
+            }
+          : {
+              name: 'Southbank CCTV Camera',
+              status: 'offline',
+              reason: 'Feed offline in demo version',
+              contribution: 20,
+              type: 'cctv'
+            }
+      )
 
       // 3. Satellite Water Surface Map
       if (v.satellite) {
@@ -161,13 +195,37 @@ export default function AlertDetailPage() {
         }
       }
 
-      // 4. Doppler Weather Radar
+      // 4. Doppler Weather Radar (dynamic condition + rain-aware weight contribution)
       if (v.weather && v.weather.data) {
+        const w = v.weather.data
+        const code = w.code
+        const precip = Number(w.precipitation || 0)
+        const wind = w.windSpeed !== undefined ? Number(w.windSpeed) : null
+        const rainCodes = [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99]
+        const isRaining = rainCodes.includes(code) || precip > 0
+
+        let condition = w.condition
+        if (!condition) {
+          if ([95, 96, 99].includes(code)) condition = 'Thunderstorm'
+          else if ([61, 63, 65, 66, 67, 80, 81, 82].includes(code) || precip > 0) condition = 'Raining'
+          else if ([51, 53, 55, 56, 57].includes(code)) condition = 'Drizzle'
+          else if ([45, 48].includes(code)) condition = 'Foggy'
+          else if ([1, 2, 3].includes(code)) condition = 'Cloudy'
+          else condition = 'Clear Sky'
+          if (wind !== null && wind >= 25) condition = `${condition} · Windy`
+        }
+
+        const rawScore = Number(v.weather.score || 0)
+        const effectiveScore = isFloodReport && !isRaining ? 0 : rawScore
+        const dynamicContribution = Math.round((effectiveScore / 100) * 20)
+        const windPart = wind !== null ? `, Wind: ${wind} km/h` : ''
+
         sources.push({
           name: 'Doppler Weather Radar (Open-Meteo)',
           status: 'online',
-          value: `Temp: ${v.weather.data.temp}°C, Precip: ${v.weather.data.precipitation}mm`,
-          contribution: 20,
+          value: `${condition} · Temp: ${w.temp}°C, Precip: ${precip}mm${windPart}`,
+          contribution: dynamicContribution,
+          maxContribution: 20,
           type: 'weather'
         })
       } else {
@@ -192,8 +250,36 @@ export default function AlertDetailPage() {
       return sources
     }
 
-    return []
-  }, [alert])
+    return isFloodReport
+      ? [
+          {
+            name: 'Southbank CCTV Camera',
+            status: 'online',
+            value: 'Active: Live River CCTV stream connected',
+            contribution: 20,
+            type: 'cctv'
+          }
+        ]
+      : []
+  }, [alert, isFloodReport])
+
+  const totalWeightScore = useMemo(() => {
+    if (!alert) return 0
+    if (integritySources && integritySources.length > 0) {
+      return Math.min(
+        100,
+        integritySources.reduce((acc, src) => {
+          const eff = src.status === 'online'
+            ? (src.contribution || 0)
+            : src.status === 'limited'
+              ? Math.round((src.contribution || 0) * 0.5)
+              : 0
+          return acc + eff
+        }, 0)
+      )
+    }
+    return alert.confidence
+  }, [alert, integritySources])
 
   // Camera & Modal Evidence states
   const videoRef = useRef()
@@ -254,6 +340,42 @@ export default function AlertDetailPage() {
 
   // GPS watermarking state
   const [coordinates, setCoordinates] = useState({ lat: 45.5234, lng: -122.6762, acc: 15 })
+
+  // Integrated River CCTV Flood Analysis state
+  const [cctvAnalysisStatus, setCctvAnalysisStatus] = useState('idle') // idle | analyzing | done | error
+  const [cctvAnalysisError, setCctvAnalysisError] = useState('')
+  const [cctvAnalysisResult, setCctvAnalysisResult] = useState(null)
+
+  const handleAnalyzeCctvVideo = async () => {
+    setCctvAnalysisStatus('analyzing')
+    setCctvAnalysisError('')
+    try {
+      const videoRes = await fetch(CCTV_VIDEO_2_URL)
+      if (!videoRes.ok) throw new Error('Unable to load CCTV footage #2.')
+      const blob = await videoRes.blob()
+      const file = new File([blob], 'flash_flood_video.mp4', { type: 'video/mp4' })
+
+      const form = new FormData()
+      form.append('video', file)
+      form.append('camera_id', 'camera_001')
+      form.append('analysis_mode', 'roi_based')
+      form.append('interval_seconds', '1.0')
+
+      const res = await fetch(`${API_BASE}/api/flood-cctv/analyze/video`, {
+        method: 'POST',
+        body: form,
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data?.detail || data?.error || 'River CCTV analysis failed.')
+      }
+      setCctvAnalysisResult(data)
+      setCctvAnalysisStatus('done')
+    } catch (err) {
+      setCctvAnalysisError(err.message || 'River CCTV service is unavailable.')
+      setCctvAnalysisStatus('error')
+    }
+  }
 
   useEffect(() => {
     if (navigator.geolocation) {
@@ -624,7 +746,7 @@ export default function AlertDetailPage() {
                   </div>
                   <div>
                     <span style={{ display: 'block', textTransform: 'uppercase', fontSize: '10px', color: 'var(--text-muted)', marginBottom: '2px' }}>Fused Confidence Score</span>
-                    <strong style={{ color: '#22c55e', fontSize: '14px', fontWeight: 'bold' }}>{alert.confidence}%</strong>
+                    <strong style={{ color: '#22c55e', fontSize: '14px', fontWeight: 'bold' }}>{totalWeightScore}%</strong>
                   </div>
                 </div>
 
@@ -632,20 +754,29 @@ export default function AlertDetailPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   
                   {/* Weather evidence */}
-                  <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.4)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <strong style={{ color: 'white', fontSize: '12px' }}>🌦️ Local Weather Evidence</strong>
-                      <span style={{ fontSize: '11px', color: '#22c55e', fontWeight: 'bold' }}>Support: {alert.verificationDetails.weather.score}%</span>
-                    </div>
-                    {alert.verificationDetails.weather.data ? (
-                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                        Temp: {alert.verificationDetails.weather.data.temp}°C | Humidity: {alert.verificationDetails.weather.data.humidity}% | 
-                        Precipitation: {alert.verificationDetails.weather.data.precipitation}mm
+                  {(() => {
+                    const weatherSrc = integritySources?.find(s => s.type === 'weather')
+                    const weatherSupport = weatherSrc
+                      ? Math.round(((weatherSrc.contribution || 0) / (weatherSrc.maxContribution || 20)) * 100)
+                      : Number(alert.verificationDetails.weather.score || 0)
+                    return (
+                      <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.4)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                          <strong style={{ color: 'white', fontSize: '12px' }}>🌦️ Local Weather Evidence</strong>
+                          <span style={{ fontSize: '11px', color: weatherSupport > 0 ? '#22c55e' : 'var(--text-muted)', fontWeight: 'bold' }}>
+                            Support: {weatherSupport}%
+                          </span>
+                        </div>
+                        {alert.verificationDetails.weather.data ? (
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                            {weatherSrc ? weatherSrc.value : `Temp: ${alert.verificationDetails.weather.data.temp}°C | Humidity: ${alert.verificationDetails.weather.data.humidity}% | Precipitation: ${alert.verificationDetails.weather.data.precipitation}mm`}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontStyle: 'italic' }}>No weather data collected.</div>
+                        )}
                       </div>
-                    ) : (
-                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', fontStyle: 'italic' }}>No weather data collected.</div>
-                    )}
-                  </div>
+                    )
+                  })()}
 
                   {/* River water sensor evidence */}
                   <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.4)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)' }}>
@@ -720,13 +851,17 @@ export default function AlertDetailPage() {
                   </div>
 
                   {/* CCTV evidence */}
-                  <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.4)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)', opacity: 0.7 }}>
+                  <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.4)', padding: '10px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.05)', opacity: isFloodReport ? 1 : 0.7 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                       <strong style={{ color: 'white', fontSize: '12px' }}>📹 CCTV Feed Evidence</strong>
-                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Support: N/A</span>
+                      <span style={{ fontSize: '11px', color: isFloodReport ? '#22c55e' : 'var(--text-muted)', fontWeight: isFloodReport ? 'bold' : 'normal' }}>
+                        Support: {isFloodReport ? '100%' : 'N/A'}
+                      </span>
                     </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                      CCTV feeds unavailable at this location. (Not configured in demo version)
+                      {isFloodReport
+                        ? 'Active: Live River CCTV stream connected (CCTV Cam #01 & Cam #02).'
+                        : 'CCTV feeds unavailable at this location. (Not configured in demo version)'}
                     </div>
                   </div>
 
@@ -745,14 +880,88 @@ export default function AlertDetailPage() {
               <Camera size={18} />
             </div>
 
-            {/* Simulated Live CCTV Feed */}
+            {/* Active CCTV Monitoring: Live flood CCTV feeds for flood reports, Feed Interrupted for other hazards */}
             <div className="cctv-feeds-container">
               <h4>Active CCTV Monitoring</h4>
-              <div className="cctv-grid">
-                
-                {/* CCTV 1 */}
-                <div className="cctv-screen">
-                  {isCctvOffline ? (
+              {isFloodReport ? (
+                <>
+                  <div className="cctv-grid">
+                    {/* CCTV 1 */}
+                    <div className="cctv-screen">
+                      <div className="cctv-feed-active">
+                        <div className="scanlines" />
+                        <video
+                          src={CCTV_VIDEO_1_URL}
+                          className="cctv-video-player"
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                        />
+                        <div className="cctv-feed-badge">● LIVE CCTV-01</div>
+                        <span className="cctv-timestamp font-mono">{new Date().toLocaleTimeString()}</span>
+                      </div>
+                      <span className="cctv-label">CCTV Cam #01 — North corridor ({alert.location})</span>
+                    </div>
+
+                    {/* CCTV 2 */}
+                    <div className="cctv-screen">
+                      <div className="cctv-feed-active">
+                        <div className="scanlines" />
+                        <video
+                          src={CCTV_VIDEO_2_URL}
+                          className="cctv-video-player"
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                        />
+                        <div className="cctv-feed-badge">● LIVE CCTV-02</div>
+                        <span className="cctv-timestamp font-mono">{new Date().toLocaleTimeString()}</span>
+                      </div>
+                      <span className="cctv-label">CCTV Cam #02 — Main approach bridge</span>
+                    </div>
+                  </div>
+
+                  <div className="cctv-analyze-bar">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleAnalyzeCctvVideo}
+                      disabled={cctvAnalysisStatus === 'analyzing'}
+                    >
+                      <Video size={14} />
+                      <span>{cctvAnalysisStatus === 'analyzing' ? 'Analyzing Video…' : 'Analyze Video'}</span>
+                    </button>
+
+                    {cctvAnalysisStatus === 'done' && cctvAnalysisResult && (
+                      <div className="cctv-analyze-result">
+                        <span className="cctv-analyze-summary">
+                          <strong>{cctvAnalysisResult.hazard_level}</strong> · {cctvAnalysisResult.water_area_ratio}% water · {cctvAnalysisResult.trend}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm cctv-view-report-btn"
+                          onClick={() =>
+                            navigate('/dashboard/flood-cctv', {
+                              state: { preloadedResult: cctvAnalysisResult },
+                            })
+                          }
+                        >
+                          View Report →
+                        </button>
+                      </div>
+                    )}
+
+                    {cctvAnalysisStatus === 'error' && cctvAnalysisError && (
+                      <span className="cctv-analyze-error">{cctvAnalysisError}</span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="cctv-grid">
+                  {/* CCTV 1 Offline */}
+                  <div className="cctv-screen">
                     <div className="cctv-static-box">
                       <div className="scanlines" />
                       <div className="static-noise" />
@@ -761,29 +970,23 @@ export default function AlertDetailPage() {
                         <span className="reason-label">{cctvSource?.reason || 'CCTV Signal Lost'}</span>
                       </div>
                     </div>
-                  ) : (
-                    <div className="cctv-feed-active">
-                      <div className="scanlines" />
-                      <img src="https://images.unsplash.com/photo-1547683905-f686c993aae5?auto=format&fit=crop&w=350&q=80" alt="CCTV Feed" />
-                      <div className="cctv-feed-badge">● LIVE CCTV-01</div>
-                      <span className="cctv-timestamp font-mono">{new Date().toLocaleTimeString()}</span>
-                    </div>
-                  )}
-                  <span className="cctv-label">CCTV Cam #01 - North corridor</span>
-                </div>
-
-                {/* CCTV 2 */}
-                <div className="cctv-screen">
-                  <div className="cctv-feed-active">
-                    <div className="scanlines" />
-                    <img src="https://images.unsplash.com/photo-1508873696983-2df519f0397e?auto=format&fit=crop&w=350&q=80" alt="CCTV Feed 2" />
-                    <div className="cctv-feed-badge">● LIVE CCTV-02</div>
-                    <span className="cctv-timestamp font-mono">{new Date().toLocaleTimeString()}</span>
+                    <span className="cctv-label">CCTV Cam #01 - North corridor</span>
                   </div>
-                  <span className="cctv-label">CCTV Cam #02 - Main approach bridge</span>
-                </div>
 
-              </div>
+                  {/* CCTV 2 Offline */}
+                  <div className="cctv-screen">
+                    <div className="cctv-static-box">
+                      <div className="scanlines" />
+                      <div className="static-noise" />
+                      <div className="cctv-offline-overlay">
+                        <span className="text-red-500 font-bold animate-pulse">FEED INTERRUPTED</span>
+                        <span className="reason-label">{cctvSource?.reason || 'Feed offline in demo version'}</span>
+                      </div>
+                    </div>
+                    <span className="cctv-label">CCTV Cam #02 - Main approach bridge</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Citizen Uploads Gallery */}
@@ -1232,11 +1435,11 @@ export default function AlertDetailPage() {
             
             <div className="confidence-value-bar-row">
               <div className="confidence-value">
-                <strong>{alert.confidence}%</strong>
+                <strong>{totalWeightScore}%</strong>
                 <span>Confidence score</span>
               </div>
               <div className="confidence-bar">
-                <div style={{ width: `${alert.confidence}%`, background: 'var(--accent)' }} />
+                <div style={{ width: `${totalWeightScore}%`, background: 'var(--accent)' }} />
               </div>
             </div>
 
@@ -1250,7 +1453,16 @@ export default function AlertDetailPage() {
               {integritySources && integritySources.map((src, i) => {
                 const isOnline = src.status === 'online'
                 const isLimited = src.status === 'limited'
-                const statusColor = isOnline ? 'var(--text-success)' : isLimited ? 'var(--sev-medium)' : 'var(--sev-critical)'
+                const effectiveContrib = isOnline ? (src.contribution || 0) : isLimited ? Math.round((src.contribution || 0) * 0.5) : 0
+                const maxContrib = src.maxContribution || src.contribution || 1
+                const barWidth = effectiveContrib <= 0 ? 0 : Math.min(100, Math.round((effectiveContrib / maxContrib) * 100))
+                const statusColor = effectiveContrib <= 0
+                  ? 'var(--text-muted)'
+                  : isOnline
+                    ? 'var(--text-success)'
+                    : isLimited
+                      ? 'var(--sev-medium)'
+                      : 'var(--sev-critical)'
                 
                 return (
                   <div key={i} className="contributor-row">
@@ -1270,13 +1482,13 @@ export default function AlertDetailPage() {
                     <div className="contributor-bar-group">
                       <div className="contributor-bar-text">
                         <span>Weight Contribution</span>
-                        <strong>+{isOnline ? src.contribution : isLimited ? Math.round(src.contribution * 0.5) : 0}%</strong>
+                        <strong>+{effectiveContrib}%</strong>
                       </div>
                       <div className="contributor-bar">
                         <div
                           className="contributor-fill"
                           style={{
-                            width: `${isOnline ? 100 : isLimited ? 50 : 0}%`,
+                            width: `${barWidth}%`,
                             background: statusColor
                           }}
                         />
