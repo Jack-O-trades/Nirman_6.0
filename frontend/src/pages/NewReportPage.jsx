@@ -228,7 +228,7 @@ export default function NewReportPage() {
           ctx.font = '12px Courier New, monospace'
           ctx.fillText(stampText.substring(16), 160, canvas.height - 13)
 
-          const dataUrl = canvas.toDataURL('image/jpeg')
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.75)
           setPhoto(dataUrl)
           setTimestamp(now.toISOString())
           stopCamera()
@@ -349,24 +349,24 @@ export default function NewReportPage() {
         }
 
         // Add the alert to AlertsContext
-        addAlert(reportPayload)
-
-        // NOTE: field names here are a best guess based on the old
-        // context-page handoff shape (photo/hazardType/severity/
-        // description/coordinates/timestamp). Adjust to match whatever
-        // SubmissionSuccessPage actually reads from location.state.
-        navigate('/dashboard/report/success', {
-          state: {
-            photo,
-            hazardType: hazard,
-            severity,
-            description: desc,
-            coordinates,
-            timestamp,
-            reportedBy: user?.name || 'Citizen Reporter',
-            savedOffline: false,
-          },
-        })
+        try {
+          addAlert(reportPayload)
+          navigate('/dashboard/report/success', {
+            state: {
+              photo,
+              hazardType: hazard,
+              severity,
+              description: desc,
+              coordinates,
+              timestamp,
+              reportedBy: user?.name || 'Citizen Reporter',
+              savedOffline: false,
+            },
+          })
+        } catch (err) {
+          console.error('Failed to save/navigate report:', err)
+          setUploadStatus('failed')
+        }
       } else {
         setUploadStatus('failed')
       }
