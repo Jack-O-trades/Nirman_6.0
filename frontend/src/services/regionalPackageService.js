@@ -2,6 +2,7 @@ import { PMTiles } from 'pmtiles'
 import { offlineDb } from '@/lib/offlineDb'
 
 export const PMTILES_CACHE_NAME = 'hazardlens-pmtiles-v1'
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
 const STALE_THRESHOLD_HOURS = 24
 const activeDownloads = new Set()
 
@@ -110,8 +111,52 @@ export async function downloadRegionalPackage(manifest, onProgress = () => { }) 
         if (!hazardsRes.ok || !sheltersRes.ok) {
             throw new Error('Failed to fetch regional hazards or shelters')
         }
-        const hazards = await hazardsRes.json()
+        const staticHazards = await hazardsRes.json()
         const shelters = await sheltersRes.json()
+
+        // Also snapshot live verified/approved hazards from backend within region bbox (best-effort)
+        let liveHazards = []
+        try {
+            const controller = new AbortController()
+            const timer = setTimeout(() => controller.abort(), 3000)
+            const liveRes = await fetch(`${API_BASE_URL}/api/alerts?limit=100`, { signal: controller.signal })
+            clearTimeout(timer)
+            if (liveRes.ok) {
+                const liveJson = await liveRes.json()
+                const alerts = Array.isArray(liveJson?.alerts) ? liveJson.alerts : []
+                liveHazards = alerts
+                    .filter((a) => (a.status === 'verified' || a.status === 'approved') && a.coordinates?.lat != null && a.coordinates?.lng != null)
+                    .filter((a) => {
+                        if (!Array.isArray(bbox) || bbox.length < 4) return true
+                        const [minLng, minLat, maxLng, maxLat] = bbox
+                        const lng = Number(a.coordinates.lng)
+                        const lat = Number(a.coordinates.lat)
+                        return lng >= minLng && lng <= maxLng && lat >= minLat && lat <= maxLat
+                    })
+                    .map((a) => ({
+                        id: a.id,
+                        type: a.type || 'other',
+                        title: a.title || 'Verified Hazard',
+                        description: a.description || '',
+                        location: a.location || '',
+                        severity: a.severity || 'high',
+                        verificationStatus: a.status,
+                        latitude: Number(a.coordinates.lat),
+                        longitude: Number(a.coordinates.lng),
+                        coordinates: [Number(a.coordinates.lng), Number(a.coordinates.lat)],
+                        updatedAt: a.updatedAt || new Date().toISOString(),
+                    }))
+            }
+        } catch {
+            // Non-fatal: continue with packaged hazards.json if backend is unreachable
+        }
+
+        const hazardMap = new Map()
+        if (Array.isArray(staticHazards)) {
+            staticHazards.forEach((h) => hazardMap.set(h.id, h))
+        }
+        liveHazards.forEach((h) => hazardMap.set(h.id, h))
+        const hazards = Array.from(hazardMap.values())
 
         onProgress(85, 'Saving structured data to IndexedDB...')
         const nowIso = new Date().toISOString()
@@ -275,14 +320,52 @@ export async function getOfflineStorageEstimate() {
 }
 
 /**
+ * Pick the best ready offline regional package matching a coordinate (or the first ready package).
+ */
+export async function findBestOfflineRegionId(lng = null, lat = null) {
+    const all = await offlineDb.regionalPackages.toArray()
+    const ready = all.filter((p) => p.status === 'ready')
+    if (ready.length === 0) return null
+
+    if (lng != null && lat != null) {
+        const match = ready.find((p) => {
+            if (!Array.isArray(p.bbox) || p.bbox.length < 4) return false
+            const [minLng, minLat, maxLng, maxLat] = p.bbox
+            return lng >= minLng && lng <= maxLng && lat >= minLat && lat <= maxLat
+        })
+        if (match) return match.regionId
+    }
+    return ready[0].regionId
+}
+
+/**
  * Load all locally persisted regional package data for offline map rendering.
  */
 export async function getOfflinePackageData(regionId = 'odisha-bhubaneswar-block') {
-    const [pkg, roadNetwork, hazards, shelters] = await Promise.all([
+    const [pkg, roadNetwork, hazards, shelters, queueItems] = await Promise.all([
         offlineDb.regionalPackages.get(regionId),
         offlineDb.roadNetworks.get(regionId),
         offlineDb.hazards.where('regionId').equals(regionId).toArray(),
         offlineDb.shelters.where('regionId').equals(regionId).toArray(),
+        offlineDb.syncQueue.toArray(),
     ])
-    return { pkg, roadNetwork, hazards, shelters }
+
+    const pendingReports = (queueItems || [])
+        .filter((item) => item?.payload?.coordinates?.lat != null && item?.payload?.coordinates?.lng != null)
+        .map((item) => ({
+            id: `sync-${item.localId}`,
+            title: item.payload.title || item.payload.hazardTag || 'Offline Hazard Report',
+            description: item.payload.notes || item.payload.description || 'Submitted offline — pending server verification & sync.',
+            type: item.payload.hazardType || item.payload.type || 'other',
+            severity: item.payload.severity || 'moderate',
+            location: item.payload.location || 'Reported Offline',
+            latitude: Number(item.payload.coordinates.lat),
+            longitude: Number(item.payload.coordinates.lng),
+            coordinates: [Number(item.payload.coordinates.lng), Number(item.payload.coordinates.lat)],
+            updatedAt: item.createdAt,
+            verificationStatus: 'pending_sync',
+            isPendingSync: true,
+        }))
+
+    return { pkg, roadNetwork, hazards, shelters, pendingReports }
 }

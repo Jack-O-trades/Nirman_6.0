@@ -16,12 +16,26 @@ import { lineString, point, featureCollection } from '@turf/helpers'
 import { useAlerts } from '../context/AlertsContext'
 import { timeAgo } from '../data/mockData'
 import './LiveMapPage.css'
+import { addProtocol } from 'maplibre-gl'
+import { Protocol } from 'pmtiles'
 import { useNetwork } from '@/context/NetworkContext'
-import { getOfflinePackageData, getPackageFreshness } from '@/services/regionalPackageService'
+import {
+  getOfflinePMTilesInstance,
+  getOfflinePackageData,
+  getPackageFreshness,
+  findBestOfflineRegionId,
+} from '@/services/regionalPackageService'
 import {
   calculateOfflineRoute,
   getOfflineNearbyShelters,
 } from '@/services/offlineRoutingService'
+
+const pmtilesProtocol =
+  (typeof window !== 'undefined' && window.__hlPmtilesProtocol) || new Protocol()
+if (typeof window !== 'undefined' && !window.__hlPmtilesProtocol) {
+  window.__hlPmtilesProtocol = pmtilesProtocol
+  addProtocol('pmtiles', pmtilesProtocol.tile)
+}
 
 const DEMO_CONFIG = {
   start: [85.8341, 20.2858],
@@ -54,7 +68,7 @@ const MAP_STYLES = {
   topo: { label: 'Topographic', icon: '🗺️', tile: 'topo-v2', ext: 'png' },
 }
 
-const getStableMapStyle = (baseStyle, theme, isOnline = true) => {
+const getStableMapStyle = (baseStyle, theme) => {
   const key = import.meta.env.VITE_MAPTILER_KEY || '8oJS7UaNGu6yuoJGxY7P'
   let sTile = baseStyle === 'streets-lt' ? 'streets-v2' : (baseStyle === 'streets-dk' ? 'streets-v2-dark' : 'streets-v2-dark')
   if (theme === 'light' && (!baseStyle || baseStyle === 'streets-dk')) sTile = 'streets-v2'
@@ -73,12 +87,61 @@ const getStableMapStyle = (baseStyle, theme, isOnline = true) => {
         tiles: [tileUrl],
         tileSize: 256,
         attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
-        maxzoom: isOnline ? 22 : 15
+        maxzoom: 22
       }
     },
     layers: [{ id: 'maptiler-base', type: 'raster', source: 'maptiler-raster' }]
   }
 }
+
+const getOfflineBaseStyle = (isDark) => ({
+  version: 8,
+  sources: {},
+  layers: [
+    {
+      id: 'background',
+      type: 'background',
+      paint: { 'background-color': isDark ? '#0b1120' : '#f1f5f9' },
+    },
+  ],
+})
+
+const getOfflineMapStyle = (cacheKey, isDark, bounds = [85.75, 20.20, 85.92, 20.36]) => ({
+  version: 8,
+  sources: {
+    'offline-pmtiles': {
+      type: 'vector',
+      url: `pmtiles://${cacheKey}`,
+      minzoom: 10,
+      maxzoom: 14,
+      bounds,
+    },
+  },
+  layers: [
+    {
+      id: 'background',
+      type: 'background',
+      paint: { 'background-color': isDark ? '#0b1120' : '#f1f5f9' },
+    },
+    {
+      id: 'water',
+      type: 'fill',
+      source: 'offline-pmtiles',
+      'source-layer': 'water',
+      paint: { 'fill-color': isDark ? '#1e3a5f' : '#93c5fd' },
+    },
+    {
+      id: 'roads',
+      type: 'line',
+      source: 'offline-pmtiles',
+      'source-layer': 'roads',
+      paint: {
+        'line-color': isDark ? '#475569' : '#64748b',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 15, 3],
+      },
+    },
+  ],
+})
 
 // Stable layout and paint objects so they don't recreate on every render
 const routeLayout = { 'line-cap': 'round', 'line-join': 'round' }
@@ -90,6 +153,8 @@ const hazardOutlinePaint = { 'line-color': '#ef4444', 'line-width': 3, 'line-das
 const unsafeLinePaint = { 'line-color': '#ef4444', 'line-width': 10, 'line-opacity': 0.85 }
 const unsafeStripesPaint = { 'line-color': '#ffffff', 'line-width': 4, 'line-dasharray': [1, 1], 'line-opacity': 0.6 }
 const unsafeStripesLayout = { 'line-cap': 'butt', 'line-join': 'round' }
+const offlineRoadPaintDark = { 'line-color': '#64748b', 'line-width': 2.2, 'line-opacity': 0.85 }
+const offlineRoadPaintLight = { 'line-color': '#475569', 'line-width': 2.2, 'line-opacity': 0.85 }
 
 let previousMapStyle = null;
 
@@ -115,7 +180,10 @@ export default function LiveMapPage() {
   const [recalculating, setRecalculating] = useState(false)
   const [notice, setNotice] = useState(null)
   const [offlinePackageMeta, setOfflinePackageMeta] = useState(null)
+  const [offlineRoadsGeoJSON, setOfflineRoadsGeoJSON] = useState(null)
   const [offlineHazards, setOfflineHazards] = useState([])
+  const [offlinePendingReports, setOfflinePendingReports] = useState([])
+  const offlineDemoTimersRef = useRef([])
 
   // Extract ONLY approved/verified active incidents for map rendering
   const activeVerifiedAlerts = useMemo(() => {
@@ -149,19 +217,20 @@ export default function LiveMapPage() {
   }, [])
 
   const offlineHazardPolygonsGeoJSON = useMemo(() => {
-    if (isOnline || !offlineHazards.length) return null
-    const polys = offlineHazards
+    const combined = [...offlineHazards, ...offlinePendingReports]
+    if (isOnline || !combined.length) return null
+    const polys = combined
       .map((h) => {
         if (h?.geometry?.type === 'Polygon' || h?.geometry?.type === 'MultiPolygon') {
           return { type: 'Feature', properties: h, geometry: h.geometry }
         }
         const [lng, lat] = getAlertCoords(h)
         if (Number.isNaN(lng) || Number.isNaN(lat)) return null
-        return buffer(point([lng, lat]), h.radiusKm || 0.25, { units: 'kilometers' })
+        return buffer(point([lng, lat]), h.radiusKm || 0.20, { units: 'kilometers' })
       })
       .filter(Boolean)
     return polys.length ? featureCollection(polys) : null
-  }, [isOnline, offlineHazards, getAlertCoords])
+  }, [isOnline, offlineHazards, offlinePendingReports, getAlertCoords])
 
   const getHazardMarkerMeta = useCallback((type) => {
     const t = (type || '').toLowerCase()
@@ -215,7 +284,11 @@ export default function LiveMapPage() {
   // Map style
   const [mapBaseStyle, setMapBaseStyle] = useState(() => localStorage.getItem('s32-mapstyle') || 'streets-dk')
   const [showStylePicker, setShowStylePicker] = useState(false)
-  const [mapStyleUrl, setMapStyleUrl] = useState(() => getStableMapStyle(mapBaseStyle, theme, isOnline))
+  const [mapStyleUrl, setMapStyleUrl] = useState(() =>
+    (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine))
+      ? getOfflineBaseStyle(theme === 'dark')
+      : getStableMapStyle(mapBaseStyle, theme)
+  )
 
   // Legend collapse
   const [legendExpanded, setLegendExpanded] = useState(true)
@@ -242,7 +315,8 @@ export default function LiveMapPage() {
 
   const fetchNearbyDestinations = async (lat, lng) => {
     if (!isOnlineRef.current || !navigator.onLine) {
-      const offlineData = await getOfflineNearbyShelters(lat, lng)
+      const regionId = (await findBestOfflineRegionId(lng, lat)) || 'odisha-bhubaneswar-block'
+      const offlineData = await getOfflineNearbyShelters(lat, lng, regionId)
       setNearbyDestinations(offlineData)
       return
     }
@@ -282,6 +356,8 @@ export default function LiveMapPage() {
   useEffect(() => {
     return () => {
       if (noticeTimeoutRef.current) clearTimeout(noticeTimeoutRef.current)
+      offlineDemoTimersRef.current.forEach(clearTimeout)
+      offlineDemoTimersRef.current = []
     }
   }, [])
 
@@ -291,19 +367,43 @@ export default function LiveMapPage() {
     document.documentElement.classList.toggle('hl-dark', theme === 'dark')
   }, [theme])
 
-  // Sync map style: keep exact MapTiler style both online & offline (maxzoom: 15 offline for overzooming cached tiles)
+  // Conditional map style switching:
+  // - Online: MapTiler raster basemap
+  // - Offline: User's downloaded regional PMTiles vector outline + local GeoJSON roads/hazards (zero MapTiler requests)
   useEffect(() => {
     localStorage.setItem('s32-mapstyle', mapBaseStyle)
-    setMapStyleUrl(getStableMapStyle(mapBaseStyle, theme, isOnline))
 
-    if (isOnline) {
+    if (isOnline && (typeof navigator === 'undefined' || navigator.onLine)) {
+      setMapStyleUrl(getStableMapStyle(mapBaseStyle, theme))
+      setOfflineRoadsGeoJSON(null)
       setOfflineHazards([])
+      setOfflinePendingReports([])
       return
     }
 
+    // Immediately drop MapTiler source synchronously so no MapTiler requests fire while Cache/IDB loads
+    mapRef.current?.getMap()?.stop?.()
+    setMapStyleUrl(getOfflineBaseStyle(theme === 'dark'))
+
     let cancelled = false
-    const loadOfflineMetadata = async () => {
-      const pkgData = await getOfflinePackageData('odisha-bhubaneswar-block')
+    const loadOfflineMap = async () => {
+      const refLoc = userLocationRef.current
+      const regionId = await findBestOfflineRegionId(refLoc?.[0], refLoc?.[1])
+      if (cancelled) return
+
+      if (!regionId) {
+        setOfflinePackageMeta(null)
+        setOfflineRoadsGeoJSON(null)
+        setOfflineHazards([])
+        setOfflinePendingReports([])
+        showNotice('Offline: No regional map package downloaded yet.', 'error')
+        return
+      }
+
+      const [pmtiles, pkgData] = await Promise.all([
+        getOfflinePMTilesInstance(regionId),
+        getOfflinePackageData(regionId),
+      ])
       if (cancelled) return
 
       if (pkgData?.pkg?.status === 'ready') {
@@ -311,7 +411,9 @@ export default function LiveMapPage() {
           ...pkgData.pkg,
           freshness: getPackageFreshness(pkgData.pkg.lastUpdatedAt),
         })
+        setOfflineRoadsGeoJSON(pkgData.roadNetwork?.geojson || null)
         setOfflineHazards(pkgData.hazards || [])
+        setOfflinePendingReports(pkgData.pendingReports || [])
 
         // Auto-center onto downloaded coverage if map is still at initial world view
         if (pkgData.pkg.bbox?.length === 4) {
@@ -324,12 +426,25 @@ export default function LiveMapPage() {
         }
       } else {
         setOfflinePackageMeta(null)
+        setOfflineRoadsGeoJSON(null)
         setOfflineHazards([])
-        showNotice('Offline: No regional map package downloaded yet.', 'error')
+      }
+
+      if (pmtiles) {
+        pmtilesProtocol.add(pmtiles)
+        setMapStyleUrl(
+          getOfflineMapStyle(
+            pmtiles.source.getKey(),
+            theme === 'dark',
+            pkgData?.pkg?.bbox?.length === 4 ? pkgData.pkg.bbox : undefined
+          )
+        )
+      } else {
+        showNotice('Offline: Regional PMTiles archive missing from Cache Storage.', 'error')
       }
     }
 
-    loadOfflineMetadata()
+    loadOfflineMap()
     return () => {
       cancelled = true
     }
@@ -502,7 +617,9 @@ export default function LiveMapPage() {
   // ---- Routing (defined early so effects below can safely reference it) ----
   const fetchRoute = async (start, end, waypoint = null) => {
     if (!isOnlineRef.current || !navigator.onLine) {
+      const regionId = (await findBestOfflineRegionId(start?.[0], start?.[1])) || 'odisha-bhubaneswar-block'
       const offlineResult = await calculateOfflineRoute(start, end, {
+        regionId,
         extraHazardPoint: waypoint,
       })
       if (offlineResult?.error === 'NO_OFFLINE_PACKAGE') {
@@ -913,6 +1030,9 @@ export default function LiveMapPage() {
   }
 
   const startDemo = async () => {
+    offlineDemoTimersRef.current.forEach(clearTimeout)
+    offlineDemoTimersRef.current = []
+
     try {
       setAppMode('demo')
       setIncident(null)
@@ -923,6 +1043,76 @@ export default function LiveMapPage() {
       const isFallbackDemo = !destination;
       const demoStart = isFallbackDemo ? DEMO_CONFIG.start : userLocation;
       const demoDest = isFallbackDemo ? DEMO_CONFIG.dest : destination;
+
+      // Offline simulation path — runs 100% locally via calculateOfflineRoute (zero backend calls)
+      if (!isOnlineRef.current || !navigator.onLine) {
+        const regionId = await findBestOfflineRegionId(demoStart[0], demoStart[1])
+        if (!regionId) {
+          showNotice('Offline: Download a regional package in Settings to run offline simulation.', 'error')
+          return
+        }
+
+        const directOffline = await calculateOfflineRoute(demoStart, demoDest, {
+          regionId,
+          includeCachedHazards: false,
+        })
+        const directCoords = directOffline?.recommended_route?.geometry?.coordinates || []
+        const demoHazard = directCoords.length > 0
+          ? directCoords[Math.floor(directCoords.length / 2)]
+          : DEMO_CONFIG.hazard
+
+        setAvoidWaypoint(demoHazard)
+        setViewState(prev => ({ ...prev, longitude: demoStart[0], latitude: demoStart[1], zoom: 14.5 }))
+
+        const incidentId = 'offline-demo-flood-1'
+        setIncident({
+          id: incidentId,
+          type: 'flood',
+          status: 'INVESTIGATING',
+          confidence: 27,
+          severity: 'medium',
+          title: 'Possible Flooding Reported (Offline)',
+          hazardCenter: demoHazard,
+          radius_m: 200,
+        })
+
+        const nowLabel = () => new Date().toLocaleTimeString('en-US', { hour12: false, hour: 'numeric', minute: 'numeric' })
+        const steps = [
+          { delay: 800, source: 'Local Queue', message: 'Offline citizen report recorded at road intersection', conf: 27 },
+          { delay: 2000, source: 'Cached Grid', message: 'Low-lying drainage corridor flagged', conf: 52 },
+          { delay: 3200, source: 'Sensor Cache', message: 'Waterlogging risk elevated along route', conf: 74 },
+          {
+            delay: 4400,
+            source: 'Local AI Sim',
+            message: 'Hazard zone confirmed (offline simulation)',
+            conf: 91,
+            status: 'CONFIRMED',
+            severity: 'high',
+            title: 'Road Flooding (Offline Sim)',
+          },
+        ]
+
+        steps.forEach((step) => {
+          const t = setTimeout(() => {
+            setEvidenceStream(prev => [...prev, { time: nowLabel(), source: step.source, message: step.message }])
+            setIncident(prev => ({
+              ...prev,
+              id: incidentId,
+              confidence: step.conf,
+              hazardCenter: demoHazard,
+              radius_m: 200,
+              ...(step.status ? { status: step.status } : {}),
+              ...(step.severity ? { severity: step.severity } : {}),
+              ...(step.title ? { title: step.title } : {}),
+            }))
+            if (step.status === 'CONFIRMED') {
+              recalculateRoute(demoHazard)
+            }
+          }, step.delay)
+          offlineDemoTimersRef.current.push(t)
+        })
+        return
+      }
 
       let demoHazard = DEMO_CONFIG.hazard;
       const existingCoords = routeData?.recommended_route?.geometry?.coordinates || routeData?.route?.geometry?.coordinates;
@@ -1387,7 +1577,17 @@ export default function LiveMapPage() {
           </div>
 
 
-          {/* OFFLINE CACHED HAZARD POLYGONS */}
+          {/* OFFLINE ROAD NETWORK OUTLINE & CACHED HAZARD POLYGONS */}
+          {!isOnline && offlineRoadsGeoJSON && (
+            <Source id="offline-roads-src" type="geojson" data={offlineRoadsGeoJSON}>
+              <Layer
+                id="offline-roads-layer"
+                type="line"
+                layout={routeLayout}
+                paint={isDark ? offlineRoadPaintDark : offlineRoadPaintLight}
+              />
+            </Source>
+          )}
           {!isOnline && offlineHazardPolygonsGeoJSON && (
             <Source id="offline-hazards-poly-src" type="geojson" data={offlineHazardPolygonsGeoJSON}>
               <Layer id="offline-hazards-fill" type="fill" paint={hazardFillPaint} />
@@ -1502,8 +1702,8 @@ export default function LiveMapPage() {
             )
           })}
 
-          {/* OFFLINE CACHED REGIONAL HAZARD MARKERS */}
-          {!isOnline && offlineHazards.map(h => {
+          {/* OFFLINE CACHED & PENDING-SYNC REGIONAL HAZARD MARKERS */}
+          {!isOnline && [...offlineHazards, ...offlinePendingReports].map(h => {
             const [lng, lat] = getAlertCoords(h)
             const meta = getHazardMarkerMeta(h.type)
             const IconComp = meta.icon
@@ -1589,7 +1789,9 @@ export default function LiveMapPage() {
                     fontWeight: 700,
                     border: `1px solid ${selectedMapAlert.isOfflineCached ? 'rgba(245,158,11,0.35)' : 'rgba(34,197,94,0.3)'}`
                   }}>
-                    {selectedMapAlert.isOfflineCached ? '⚠️ OFFLINE CACHED (MAY BE OUTDATED)' : '✓ VERIFIED ACTIVE'}
+                    {selectedMapAlert.isPendingSync
+                      ? '⏳ PENDING SYNC (UNVERIFIED)'
+                      : (selectedMapAlert.isOfflineCached ? '⚠️ OFFLINE CACHED (MAY BE OUTDATED)' : '✓ VERIFIED ACTIVE')}
                   </span>
                 </div>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#ffffff' }}>{selectedMapAlert.title}</h3>
