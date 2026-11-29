@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { ChevronLeft, Info, BarChart2, Save, Check, Camera, Mail, Building2 } from 'lucide-react'
+import OfflinePackagesPanel from '../components/shared/OfflinePackagesPanel'
 import './SettingsPage.css'
 
 /* ── Warning triangle icon (golden) ── */
@@ -565,6 +566,9 @@ export default function SettingsPage() {
                 <span className="sp-sub-label">Muted types stay muted even in areas you follow.</span>
               </div>
             </div>
+
+            {/* ── OFFLINE REGIONAL MAP PACKAGES ── */}
+            <OfflinePackagesPanel />
 
           </div>
 

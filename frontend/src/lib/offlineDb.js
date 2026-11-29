@@ -14,6 +14,14 @@ offlineDb.version(1).stores({
     syncQueue: '++localId, &idempotencyKey, status, createdAt',
 })
 
+offlineDb.version(2).stores({
+  regionalPackages: 'regionId, version, lastUpdatedAt, status',
+  hazards: 'id, regionId, verificationStatus, updatedAt',
+  shelters: 'id, regionId, updatedAt',
+  roadNetworks: 'regionId, version, updatedAt',
+  syncQueue: '++localId, &idempotencyKey, status, createdAt',
+})
+
 /**
  * Request persistent browser storage so the OS/browser is less likely
  * to evict offline maps and queued reports under storage pressure.

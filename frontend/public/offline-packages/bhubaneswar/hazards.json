@@ -1,0 +1,24 @@
+[
+  {
+    "id": "hz-bbsr-001",
+    "type": "flood",
+    "title": "Waterlogging near Master Canteen Square",
+    "severity": "high",
+    "verificationStatus": "verified",
+    "latitude": 20.2689,
+    "longitude": 85.8436,
+    "coordinates": [85.8436, 20.2689],
+    "updatedAt": "2026-11-28T18:00:00.000Z"
+  },
+  {
+    "id": "hz-bbsr-002",
+    "type": "road_block",
+    "title": "Fallen tree blocking Sachivalaya Marg",
+    "severity": "moderate",
+    "verificationStatus": "verified",
+    "latitude": 20.2858,
+    "longitude": 85.8395,
+    "coordinates": [85.8395, 20.2858],
+    "updatedAt": "2026-11-28T19:30:00.000Z"
+  }
+]

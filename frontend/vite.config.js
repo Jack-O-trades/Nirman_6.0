@@ -36,6 +36,11 @@ export default defineConfig({
       },
       workbox: {
         // Precache the App Shell (HTML, CSS, JS, static assets)
+
+
+        cleanupOutdatedCaches: true,
+
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
@@ -45,10 +50,28 @@ export default defineConfig({
             urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
             handler: 'NetworkOnly',
           },
+          {
+            // Cache MapTiler raster tiles for offline basemap rendering
+            urlPattern: /^https:\/\/api\.maptiler\.com\/maps\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'hazardlens-map-tiles-v1',
+              expiration: {
+                maxEntries: 1500,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
         ],
       },
     }),
   ],
+  optimizeDeps: {
+    exclude: ['maplibre-gl'],
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

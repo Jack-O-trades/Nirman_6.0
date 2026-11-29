@@ -11,10 +11,17 @@ import Map, { Marker, Source, Layer } from 'react-map-gl/maplibre'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { io } from 'socket.io-client'
 import bbox from '@turf/bbox'
-import { lineString } from '@turf/helpers'
+import buffer from '@turf/buffer'
+import { lineString, point, featureCollection } from '@turf/helpers'
 import { useAlerts } from '../context/AlertsContext'
 import { timeAgo } from '../data/mockData'
 import './LiveMapPage.css'
+import { useNetwork } from '@/context/NetworkContext'
+import { getOfflinePackageData, getPackageFreshness } from '@/services/regionalPackageService'
+import {
+  calculateOfflineRoute,
+  getOfflineNearbyShelters,
+} from '@/services/offlineRoutingService'
 
 const DEMO_CONFIG = {
   start: [85.8341, 20.2858],
@@ -23,6 +30,8 @@ const DEMO_CONFIG = {
 };
 // Backend API base. Set VITE_API_URL in your .env for anything beyond local dev.
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
+
+
 
 // Tunable thresholds / magic numbers, named so they're easy to find and adjust
 const CONFIRM_CONFIDENCE_THRESHOLD = 91     // incident confidence % that triggers a reroute
@@ -45,14 +54,14 @@ const MAP_STYLES = {
   topo: { label: 'Topographic', icon: '🗺️', tile: 'topo-v2', ext: 'png' },
 }
 
-const getStableMapStyle = (baseStyle, theme) => {
+const getStableMapStyle = (baseStyle, theme, isOnline = true) => {
   const key = import.meta.env.VITE_MAPTILER_KEY || '8oJS7UaNGu6yuoJGxY7P'
   let sTile = baseStyle === 'streets-lt' ? 'streets-v2' : (baseStyle === 'streets-dk' ? 'streets-v2-dark' : 'streets-v2-dark')
   if (theme === 'light' && (!baseStyle || baseStyle === 'streets-dk')) sTile = 'streets-v2'
   if (baseStyle === 'hybrid') sTile = 'hybrid'
   if (baseStyle === 'outdoor') sTile = 'outdoor-v2'
   if (baseStyle === 'topo') sTile = 'topo-v2'
-  
+
   const ext = sTile === 'hybrid' ? 'jpg' : 'png'
   const tileUrl = `https://api.maptiler.com/maps/${sTile}/256/{z}/{x}/{y}@2x.${ext}?key=${key}`
 
@@ -64,7 +73,7 @@ const getStableMapStyle = (baseStyle, theme) => {
         tiles: [tileUrl],
         tileSize: 256,
         attribution: '&copy; MapTiler &copy; OpenStreetMap contributors',
-        maxzoom: 22
+        maxzoom: isOnline ? 22 : 15
       }
     },
     layers: [{ id: 'maptiler-base', type: 'raster', source: 'maptiler-raster' }]
@@ -84,7 +93,9 @@ const unsafeStripesLayout = { 'line-cap': 'butt', 'line-join': 'round' }
 
 let previousMapStyle = null;
 
+
 export default function LiveMapPage() {
+  const { isOnline } = useNetwork()
   const mapRef = useRef(null)
   const location = useLocation()
   const navigate = useNavigate()
@@ -103,6 +114,8 @@ export default function LiveMapPage() {
   const [evidenceStream, setEvidenceStream] = useState([])
   const [recalculating, setRecalculating] = useState(false)
   const [notice, setNotice] = useState(null)
+  const [offlinePackageMeta, setOfflinePackageMeta] = useState(null)
+  const [offlineHazards, setOfflineHazards] = useState([])
 
   // Extract ONLY approved/verified active incidents for map rendering
   const activeVerifiedAlerts = useMemo(() => {
@@ -134,6 +147,21 @@ export default function LiveMapPage() {
     if (loc.includes('riverdale')) return [85.8395, 20.2858]
     return [85.8395, 20.2858]
   }, [])
+
+  const offlineHazardPolygonsGeoJSON = useMemo(() => {
+    if (isOnline || !offlineHazards.length) return null
+    const polys = offlineHazards
+      .map((h) => {
+        if (h?.geometry?.type === 'Polygon' || h?.geometry?.type === 'MultiPolygon') {
+          return { type: 'Feature', properties: h, geometry: h.geometry }
+        }
+        const [lng, lat] = getAlertCoords(h)
+        if (Number.isNaN(lng) || Number.isNaN(lat)) return null
+        return buffer(point([lng, lat]), h.radiusKm || 0.25, { units: 'kilometers' })
+      })
+      .filter(Boolean)
+    return polys.length ? featureCollection(polys) : null
+  }, [isOnline, offlineHazards, getAlertCoords])
 
   const getHazardMarkerMeta = useCallback((type) => {
     const t = (type || '').toLowerCase()
@@ -187,7 +215,7 @@ export default function LiveMapPage() {
   // Map style
   const [mapBaseStyle, setMapBaseStyle] = useState(() => localStorage.getItem('s32-mapstyle') || 'streets-dk')
   const [showStylePicker, setShowStylePicker] = useState(false)
-  const [mapStyleUrl, setMapStyleUrl] = useState(() => getStableMapStyle(mapBaseStyle, theme))
+  const [mapStyleUrl, setMapStyleUrl] = useState(() => getStableMapStyle(mapBaseStyle, theme, isOnline))
 
   // Legend collapse
   const [legendExpanded, setLegendExpanded] = useState(true)
@@ -209,9 +237,15 @@ export default function LiveMapPage() {
   const destinationRef = useRef(null)
   const avoidWaypointRef = useRef(null)
   const routeDataRef = useRef(null)
+  const isOnlineRef = useRef(isOnline)
 
-  
+
   const fetchNearbyDestinations = async (lat, lng) => {
+    if (!isOnlineRef.current || !navigator.onLine) {
+      const offlineData = await getOfflineNearbyShelters(lat, lng)
+      setNearbyDestinations(offlineData)
+      return
+    }
     try {
       const res = await fetch(`${API_BASE_URL}/api/shelters/nearby?lat=${lat}&lng=${lng}&radius=15000`)
       if (res.ok) {
@@ -231,12 +265,13 @@ export default function LiveMapPage() {
     if (activeUserLocation) {
       fetchNearbyDestinations(activeUserLocation[1], activeUserLocation[0])
     }
-  }, [activeUserLocation])
+  }, [activeUserLocation, isOnline])
 
   useEffect(() => { userLocationRef.current = activeUserLocation }, [activeUserLocation])
   useEffect(() => { destinationRef.current = activeDestination }, [activeDestination])
   useEffect(() => { avoidWaypointRef.current = avoidWaypoint }, [avoidWaypoint])
   useEffect(() => { routeDataRef.current = routeData }, [routeData])
+  useEffect(() => { isOnlineRef.current = isOnline }, [isOnline])
 
   const showNotice = useCallback((message, tone = 'info') => {
     if (noticeTimeoutRef.current) clearTimeout(noticeTimeoutRef.current)
@@ -256,12 +291,49 @@ export default function LiveMapPage() {
     document.documentElement.classList.toggle('hl-dark', theme === 'dark')
   }, [theme])
 
-  // Sync stable map style object/url ONLY when base style or theme changes
+  // Sync map style: keep exact MapTiler style both online & offline (maxzoom: 15 offline for overzooming cached tiles)
   useEffect(() => {
     localStorage.setItem('s32-mapstyle', mapBaseStyle)
-    setMapStyleUrl(getStableMapStyle(mapBaseStyle, theme))
-  }, [mapBaseStyle, theme])
+    setMapStyleUrl(getStableMapStyle(mapBaseStyle, theme, isOnline))
 
+    if (isOnline) {
+      setOfflineHazards([])
+      return
+    }
+
+    let cancelled = false
+    const loadOfflineMetadata = async () => {
+      const pkgData = await getOfflinePackageData('odisha-bhubaneswar-block')
+      if (cancelled) return
+
+      if (pkgData?.pkg?.status === 'ready') {
+        setOfflinePackageMeta({
+          ...pkgData.pkg,
+          freshness: getPackageFreshness(pkgData.pkg.lastUpdatedAt),
+        })
+        setOfflineHazards(pkgData.hazards || [])
+
+        // Auto-center onto downloaded coverage if map is still at initial world view
+        if (pkgData.pkg.bbox?.length === 4) {
+          const [minLng, minLat, maxLng, maxLat] = pkgData.pkg.bbox
+          setViewState(prev =>
+            prev.zoom < 5
+              ? { ...prev, longitude: (minLng + maxLng) / 2, latitude: (minLat + maxLat) / 2, zoom: 13 }
+              : prev
+          )
+        }
+      } else {
+        setOfflinePackageMeta(null)
+        setOfflineHazards([])
+        showNotice('Offline: No regional map package downloaded yet.', 'error')
+      }
+    }
+
+    loadOfflineMetadata()
+    return () => {
+      cancelled = true
+    }
+  }, [mapBaseStyle, theme, isOnline, showNotice])
   const routeOutlineRef = useRef(null);
   const routeLineRef = useRef(null);
   const routeHighlightRef = useRef(null);
@@ -382,6 +454,7 @@ export default function LiveMapPage() {
 
   // ---- Weather (OpenMeteo - free, no key needed) ----
   const fetchWeather = async (lat, lng) => {
+    if (!isOnlineRef.current || !navigator.onLine) return
     try {
       const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m&timezone=auto`
       const res = await fetch(url)
@@ -428,6 +501,19 @@ export default function LiveMapPage() {
 
   // ---- Routing (defined early so effects below can safely reference it) ----
   const fetchRoute = async (start, end, waypoint = null) => {
+    if (!isOnlineRef.current || !navigator.onLine) {
+      const offlineResult = await calculateOfflineRoute(start, end, {
+        extraHazardPoint: waypoint,
+      })
+      if (offlineResult?.error === 'NO_OFFLINE_PACKAGE') {
+        showNotice(offlineResult.message, 'error')
+        return null
+      }
+      if (!offlineResult.recommended_route) {
+        showNotice('Offline: No Safe Route Found avoiding known hazards.', 'error')
+      }
+      return offlineResult
+    }
     try {
       let hazardQuery = ''
       if (waypoint) {
@@ -502,7 +588,7 @@ export default function LiveMapPage() {
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ---- Geolocation + Socket ----
+  // ---- Geolocation ----
   useEffect(() => {
     let watchId = null
     let hasCentered = false
@@ -529,6 +615,15 @@ export default function LiveMapPage() {
       )
     }
 
+    return () => {
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId)
+    }
+  }, [recalculateRoute])
+
+  // ---- Socket (only connect when online to avoid failed offline polling) ----
+  useEffect(() => {
+    if (!isOnline) return
+
     const socket = io(API_BASE_URL)
 
     socket.on('incident:update', (data) => {
@@ -552,14 +647,38 @@ export default function LiveMapPage() {
     })
 
     return () => {
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId)
       socket.disconnect()
     }
-  }, [recalculateRoute])
+  }, [isOnline, recalculateRoute])
 
   // ---- Search ----
   const geocode = async (query, { limit } = {}) => {
     const maxResults = limit || 6;
+
+    // When offline, search locally cached shelters & hazards instead of firing failed network requests
+    if (!isOnlineRef.current || !navigator.onLine) {
+      const q = query.trim().toLowerCase();
+      const shelterMatches = (nearbyDestinations.official_shelters || [])
+        .filter((s) => (s.name || '').toLowerCase().includes(q))
+        .map((s) => ({
+          display_name: `${s.name} (Offline Shelter)`,
+          lat: String(s.latitude),
+          lon: String(s.longitude),
+          source: 'offline-shelter',
+        }));
+      const hazardMatches = (offlineHazards || [])
+        .filter((h) => (h.title || h.type || '').toLowerCase().includes(q))
+        .map((h) => {
+          const [lng, lat] = getAlertCoords(h);
+          return {
+            display_name: `${h.title || h.type} (Offline Hazard)`,
+            lat: String(lat),
+            lon: String(lng),
+            source: 'offline-hazard',
+          };
+        });
+      return [...shelterMatches, ...hazardMatches].slice(0, maxResults);
+    }
 
     // Fire both local DB and Nominatim in parallel — never skip Nominatim
     const [localResults, nomResults] = await Promise.all([
@@ -633,7 +752,12 @@ export default function LiveMapPage() {
         setViewState(prev => ({ ...prev, longitude: lng, latitude: lat, zoom: 15 }))
         fetchWeather(lat, lng)
       } else {
-        showNotice('Location not found', 'error')
+        showNotice(
+          !isOnlineRef.current || !navigator.onLine
+            ? 'Offline: Online geocoding unavailable. No matching local shelter or hazard found.'
+            : 'Location not found',
+          'error'
+        )
       }
     } catch (err) {
       console.error(err)
@@ -759,9 +883,13 @@ export default function LiveMapPage() {
   const textUI = isDark ? '#f1f5f9' : '#0f172a'
   const textSubUI = isDark ? '#94a3b8' : '#64748b'
 
-  
+
   const handleCreateCamp = async (e) => {
     e.preventDefault()
+    if (!isOnlineRef.current || !navigator.onLine) {
+      showNotice('Offline: Creating new relief camps requires internet connectivity.', 'error')
+      return
+    }
     try {
       const res = await fetch(`${API_BASE_URL}/api/relief-camps`, {
         method: 'POST',
@@ -797,13 +925,18 @@ export default function LiveMapPage() {
       const demoDest = isFallbackDemo ? DEMO_CONFIG.dest : destination;
 
       let demoHazard = DEMO_CONFIG.hazard;
-      if (!isFallbackDemo && routeData && (routeData.recommended_route || routeData.route)) {
-        const coords = routeData.recommended_route?.geometry?.coordinates || routeData.route?.geometry?.coordinates;
-        if (coords && coords.length > 0) {
-          demoHazard = coords[Math.floor(coords.length / 2)];
+      const existingCoords = routeData?.recommended_route?.geometry?.coordinates || routeData?.route?.geometry?.coordinates;
+      if (existingCoords && existingCoords.length > 0) {
+        demoHazard = existingCoords[Math.floor(existingCoords.length / 2)];
+      } else {
+        // Fetch the direct OSRM road route first so the simulated hazard sits directly on the road
+        const directRoute = await fetchRoute(demoStart, demoDest);
+        const directCoords = directRoute?.recommended_route?.geometry?.coordinates || directRoute?.route?.geometry?.coordinates;
+        if (directCoords && directCoords.length > 0) {
+          demoHazard = directCoords[Math.floor(directCoords.length / 2)];
+        } else if (!isFallbackDemo) {
+          demoHazard = [(demoStart[0] + demoDest[0]) / 2, (demoStart[1] + demoDest[1]) / 2];
         }
-      } else if (!isFallbackDemo) {
-        demoHazard = [(demoStart[0] + demoDest[0]) / 2, (demoStart[1] + demoDest[1]) / 2];
       }
 
       setAvoidWaypoint(demoHazard);
@@ -828,15 +961,9 @@ export default function LiveMapPage() {
   const hazardPolygon = useMemo(() => {
     if (!incident || incident.confidence < HAZARD_DISPLAY_THRESHOLD || !incident.hazardCenter) return null
     const [lng, lat] = incident.hazardCenter
-    const d = HAZARD_POLYGON_HALF_SIZE_DEG
-    return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[lng - d, lat + d], [lng + d, lat + d], [lng + d, lat - d], [lng - d, lat - d], [lng - d, lat + d]]] } }] }
-  }, [incident])
-
-  const unsafeRoadGeoJSON = useMemo(() => {
-    if (!incident || incident.status !== 'CONFIRMED' || !incident.hazardCenter) return null
-    const [lng, lat] = incident.hazardCenter
-    const d = UNSAFE_ROAD_OFFSET_DEG
-    return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: [[lng - d, lat - d], [lng + d, lat + d]] } }] }
+    const radiusKm = (incident.radius_m || 200) / 1000
+    const poly = buffer(point([Number(lng), Number(lat)]), radiusKm, { units: 'kilometers' })
+    return featureCollection([poly])
   }, [incident])
 
   const hasRecommendedRoute = !!(routeData?.recommended_route || routeData?.route);
@@ -987,12 +1114,12 @@ export default function LiveMapPage() {
         {/* Left Panels */}
         <div style={{ position: 'absolute', top: 16, left: 16, zIndex: 10, display: 'flex', flexDirection: 'column', gap: '12px', pointerEvents: 'none', maxWidth: '340px' }}>
 
-          
+
           {/* Emergency Destinations Panel */}
           {activeUserLocation && appMode === 'live' && !incident && (
             <div style={{ pointerEvents: 'auto', backgroundColor: bgUI, backdropFilter: 'blur(16px)', border: `1px solid ${borderUI}`, borderRadius: '14px', padding: '16px', boxShadow: '0 20px 40px rgba(0,0,0,0.25)', maxHeight: '350px', overflowY: 'auto' }}>
               <div style={{ fontSize: '10px', color: textSubUI, fontWeight: 700, letterSpacing: '0.5px', marginBottom: '12px' }}>EMERGENCY DESTINATIONS</div>
-              
+
               {(!nearbyDestinations.official_shelters.length && !nearbyDestinations.temporary_camps.length) ? (
                 <div style={{ fontSize: '12px', color: '#ef4444', fontWeight: 600, padding: '8px', background: 'rgba(239,68,68,0.1)', borderRadius: '6px' }}>
                   NO OFFICIAL OSDMA SHELTER FOUND NEARBY
@@ -1000,12 +1127,12 @@ export default function LiveMapPage() {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   {nearbyDestinations.official_shelters.length === 0 && (
-                     <div style={{ fontSize: '12px', color: '#ef4444', fontWeight: 600, padding: '8px', background: 'rgba(239,68,68,0.1)', borderRadius: '6px' }}>
+                    <div style={{ fontSize: '12px', color: '#ef4444', fontWeight: 600, padding: '8px', background: 'rgba(239,68,68,0.1)', borderRadius: '6px' }}>
                       NO OFFICIAL OSDMA SHELTER FOUND NEARBY
                     </div>
                   )}
 
-                  {nearbyDestinations.official_shelters.slice(0,2).map(s => (
+                  {nearbyDestinations.official_shelters.slice(0, 2).map(s => (
                     <div key={s.id} style={{ border: `1px solid rgba(16,185,129,0.3)`, borderRadius: '8px', padding: '10px', background: isDark ? 'rgba(16,185,129,0.05)' : '#f0fdf4' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
@@ -1017,7 +1144,7 @@ export default function LiveMapPage() {
                           </div>
                         </div>
                       </div>
-                      <button onClick={() => { setDestination([s.longitude, s.latitude]); handleMapClick({ lngLat: { lng: s.longitude, lat: s.latitude }}) }} style={{ width: '100%', marginTop: '10px', background: 'rgba(16,185,129,0.15)', color: '#10b981', border: '1px solid rgba(16,185,129,0.3)', padding: '6px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>
+                      <button onClick={() => { setDestination([s.longitude, s.latitude]); handleMapClick({ lngLat: { lng: s.longitude, lat: s.latitude } }) }} style={{ width: '100%', marginTop: '10px', background: 'rgba(16,185,129,0.15)', color: '#10b981', border: '1px solid rgba(16,185,129,0.3)', padding: '6px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>
                         ROUTE TO SHELTER
                       </button>
                     </div>
@@ -1039,7 +1166,7 @@ export default function LiveMapPage() {
                           </div>
                         </div>
                       </div>
-                      <button onClick={() => { setDestination([c.lng, c.lat]); handleMapClick({ lngLat: { lng: c.lng, lat: c.lat }}) }} style={{ width: '100%', marginTop: '10px', background: 'rgba(245,158,11,0.15)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)', padding: '6px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>
+                      <button onClick={() => { setDestination([c.lng, c.lat]); handleMapClick({ lngLat: { lng: c.lng, lat: c.lat } }) }} style={{ width: '100%', marginTop: '10px', background: 'rgba(245,158,11,0.15)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)', padding: '6px', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}>
                         ROUTE TO CAMP
                       </button>
                     </div>
@@ -1169,7 +1296,9 @@ export default function LiveMapPage() {
               ) : (
                 <>
                   <div style={{ fontSize: '11px', color: (routeData.recommended_route || routeData.route) ? textSubUI : '#ef4444', fontWeight: 700, marginBottom: '6px' }}>
-                    {(routeData.recommended_route || routeData.route) ? 'RECOMMENDED SAFE ROUTE' : (routeData.unsafe_routes && routeData.unsafe_routes.length > 0 ? 'NO SAFE ROUTE FOUND' : 'ROUTE SAFETY UNAVAILABLE')}
+                    {(routeData.recommended_route || routeData.route)
+                      ? (routeData.isOffline ? 'OFFLINE ROUTE (LIMITED CONFIDENCE)' : 'RECOMMENDED LOWER-RISK ROUTE')
+                      : (routeData.unsafe_routes?.length > 0 ? 'NO SAFE ROUTE FOUND' : 'ROUTE SAFETY UNAVAILABLE')}
                   </div>
 
                   {(routeData.recommended_route || routeData.route) && (
@@ -1181,8 +1310,8 @@ export default function LiveMapPage() {
                       <div style={{ marginTop: '8px', fontSize: '11px', color: textUI, fontWeight: 500 }}>
                         Hazard exposure: {routeData.recommended_route?.hazardExposure || 0}
                       </div>
-                      <div style={{ marginTop: '4px', fontSize: '11px', color: '#10b981', fontWeight: 800 }}>
-                        {routeData.recommended_route?.safety || 'SAFE'}
+                      <div style={{ marginTop: '4px', fontSize: '11px', color: routeData.isOffline ? '#f59e0b' : '#10b981', fontWeight: 800 }}>
+                        {routeData.recommended_route?.safety || 'UNKNOWN'}
                       </div>
                     </>
                   )}
@@ -1257,7 +1386,15 @@ export default function LiveMapPage() {
             <button onClick={() => userLocation && setViewState(p => ({ ...p, longitude: userLocation[0], latitude: userLocation[1], zoom: 15 }))} aria-label="Recenter on my location" style={{ width: '36px', height: '36px', backgroundColor: bgUI, border: `1px solid ${borderUI}`, borderRadius: '8px', color: '#3b82f6', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 8px rgba(0,0,0,0.2)' }}><Navigation size={17} /></button>
           </div>
 
-          
+
+          {/* OFFLINE CACHED HAZARD POLYGONS */}
+          {!isOnline && offlineHazardPolygonsGeoJSON && (
+            <Source id="offline-hazards-poly-src" type="geojson" data={offlineHazardPolygonsGeoJSON}>
+              <Layer id="offline-hazards-fill" type="fill" paint={hazardFillPaint} />
+              <Layer id="offline-hazards-outline" type="line" paint={hazardOutlinePaint} />
+            </Source>
+          )}
+
           {/* OFFICIAL SHELTERS MARKERS */}
           {nearbyDestinations.official_shelters.map(s => (
             <Marker key={s.id} longitude={s.longitude} latitude={s.latitude} anchor="bottom">
@@ -1280,11 +1417,11 @@ export default function LiveMapPage() {
             </Marker>
           ))}
 
-          {/* UNSAFE ROAD */}
-          {unsafeRoadGeoJSON && (
-            <Source id="unsafe-road-src" type="geojson" data={unsafeRoadGeoJSON}>
-              <Layer id="unsafe-line" type="line" layout={routeLayout} paint={unsafeLinePaint} />
-              <Layer id="unsafe-stripes" type="line" layout={unsafeStripesLayout} paint={unsafeStripesPaint} />
+          {/* REAL HAZARD BUFFER ZONE (200m radius matching backend avoidance) */}
+          {hazardPolygon && (
+            <Source id="hazard-zone-src" type="geojson" data={hazardPolygon}>
+              <Layer id="hazard-zone-fill" type="fill" paint={hazardFillPaint} />
+              <Layer id="hazard-zone-outline" type="line" paint={hazardOutlinePaint} />
             </Source>
           )}
 
@@ -1365,6 +1502,50 @@ export default function LiveMapPage() {
             )
           })}
 
+          {/* OFFLINE CACHED REGIONAL HAZARD MARKERS */}
+          {!isOnline && offlineHazards.map(h => {
+            const [lng, lat] = getAlertCoords(h)
+            const meta = getHazardMarkerMeta(h.type)
+            const IconComp = meta.icon
+            const isSelected = selectedMapAlert?.id === h.id
+            return (
+              <Marker
+                key={`offline-${h.id}`}
+                longitude={lng}
+                latitude={lat}
+                anchor="bottom"
+                onClick={(e) => {
+                  e.originalEvent.stopPropagation()
+                  setSelectedMapAlert({
+                    ...h,
+                    isOfflineCached: true,
+                    description: h.description || `Cached regional hazard (${h.severity || 'unknown'} severity). Last updated: ${h.updatedAt ? new Date(h.updatedAt).toLocaleString() : 'Unknown'}.`,
+                    location: h.location || 'Downloaded Region (Offline)',
+                  })
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', zIndex: isSelected ? 20 : 10 }}>
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    backgroundColor: isSelected ? '#f59e0b' : 'rgba(15, 23, 42, 0.92)',
+                    color: '#ffffff',
+                    padding: '5px 10px',
+                    borderRadius: '20px',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    border: '2px solid #f59e0b',
+                    boxShadow: '0 4px 12px rgba(245,158,11,0.35)',
+                  }}>
+                    <IconComp size={14} color="#f59e0b" />
+                    <span>{h.title ? (h.title.length > 20 ? h.title.slice(0, 18) + '...' : h.title) : meta.label}</span>
+                  </div>
+                </div>
+              </Marker>
+            )
+          })}
+
           {/* HAZARD MARKER */}
           {incident && incident.status === 'CONFIRMED' && incident.hazardCenter && (
             <Marker longitude={incident.hazardCenter[0]} latitude={incident.hazardCenter[1]} anchor="bottom">
@@ -1399,8 +1580,16 @@ export default function LiveMapPage() {
                   <span style={{ fontSize: '11px', fontWeight: 800, color: getHazardMarkerMeta(selectedMapAlert.type || selectedMapAlert.hazardType).color, letterSpacing: '0.05em' }}>
                     {getHazardMarkerMeta(selectedMapAlert.type || selectedMapAlert.hazardType).label}
                   </span>
-                  <span style={{ fontSize: '10px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(34,197,94,0.15)', color: '#22c55e', fontWeight: 700, border: '1px solid rgba(34,197,94,0.3)' }}>
-                    ✓ VERIFIED ACTIVE
+                  <span style={{
+                    fontSize: '10px',
+                    padding: '2px 8px',
+                    borderRadius: '4px',
+                    background: selectedMapAlert.isOfflineCached ? 'rgba(245,158,11,0.15)' : 'rgba(34,197,94,0.15)',
+                    color: selectedMapAlert.isOfflineCached ? '#f59e0b' : '#22c55e',
+                    fontWeight: 700,
+                    border: `1px solid ${selectedMapAlert.isOfflineCached ? 'rgba(245,158,11,0.35)' : 'rgba(34,197,94,0.3)'}`
+                  }}>
+                    {selectedMapAlert.isOfflineCached ? '⚠️ OFFLINE CACHED (MAY BE OUTDATED)' : '✓ VERIFIED ACTIVE'}
                   </span>
                 </div>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#ffffff' }}>{selectedMapAlert.title}</h3>
@@ -1637,22 +1826,64 @@ export default function LiveMapPage() {
           </text>
         </svg>
 
-        
+
         {/* Admin Form Modal */}
         {showCampForm && (
           <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <div style={{ backgroundColor: bgUI, padding: '24px', borderRadius: '12px', width: '400px', border: `1px solid ${borderUI}` }}>
               <h2 style={{ marginTop: 0, color: textUI }}>Designate Relief Camp</h2>
               <form onSubmit={handleCreateCamp} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <input required placeholder="Camp Name" value={campForm.name} onChange={e => setCampForm({...campForm, name: e.target.value})} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
-                <input type="number" placeholder="Capacity (optional)" value={campForm.capacity} onChange={e => setCampForm({...campForm, capacity: e.target.value})} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
-                <textarea placeholder="Notes (optional)" value={campForm.notes} onChange={e => setCampForm({...campForm, notes: e.target.value})} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
+                <input required placeholder="Camp Name" value={campForm.name} onChange={e => setCampForm({ ...campForm, name: e.target.value })} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
+                <input type="number" placeholder="Capacity (optional)" value={campForm.capacity} onChange={e => setCampForm({ ...campForm, capacity: e.target.value })} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
+                <textarea placeholder="Notes (optional)" value={campForm.notes} onChange={e => setCampForm({ ...campForm, notes: e.target.value })} style={{ padding: '8px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: isDark ? '#1e293b' : '#fff', color: textUI }} />
                 <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
                   <button type="button" onClick={() => setShowCampForm(false)} style={{ flex: 1, padding: '10px', borderRadius: '6px', border: `1px solid ${borderUI}`, background: 'transparent', color: textUI, cursor: 'pointer' }}>Cancel</button>
                   <button type="submit" style={{ flex: 1, padding: '10px', borderRadius: '6px', border: 'none', background: '#f59e0b', color: 'white', fontWeight: 'bold', cursor: 'pointer' }}>Create Camp</button>
                 </div>
               </form>
             </div>
+          </div>
+        )}
+
+        {/* Offline Dataset Status & Safety Disclaimer */}
+        {!isOnline && (
+          <div style={{
+            position: 'absolute',
+            bottom: 14,
+            left: 14,
+            zIndex: 15,
+            maxWidth: '360px',
+            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+            backdropFilter: 'blur(8px)',
+            border: `1px solid ${offlinePackageMeta?.freshness?.isStale === false ? '#f59e0b' : '#ef4444'}`,
+            borderRadius: '10px',
+            padding: '8px 12px',
+            color: '#f8fafc',
+            fontSize: '11px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+          }}>
+            {offlinePackageMeta ? (
+              <>
+                <div style={{ fontWeight: 800, color: '#fbbf24', marginBottom: '2px' }}>
+                  OFFLINE DATASET: {offlinePackageMeta.name} (v{offlinePackageMeta.version})
+                </div>
+                <div style={{ color: '#cbd5e1' }}>
+                  {offlinePackageMeta.freshness?.label} • Saved {offlinePackageMeta.lastUpdatedAt ? new Date(offlinePackageMeta.lastUpdatedAt).toLocaleString() : 'Unknown'}
+                </div>
+                <div style={{ color: '#94a3b8', marginTop: '3px', fontSize: '10px' }}>
+                  Offline hazard data may be outdated. Missing hazards do not guarantee safety.
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontWeight: 800, color: '#f87171', marginBottom: '2px' }}>
+                  NO OFFLINE REGIONAL PACKAGE
+                </div>
+                <div style={{ color: '#cbd5e1', fontSize: '10px' }}>
+                  Map tiles and road data unavailable offline. Download a regional package in Settings while online.
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -1669,9 +1900,11 @@ export default function LiveMapPage() {
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
           <span>S32 Nav-Core Operational</span>
           <span>•</span>
-          <span>Routing: OSRM</span>
+          <span>Routing: {isOnline ? 'OSRM' : 'Offline (Local)'}</span>
           <span>•</span>
-          <span style={{ color: appMode === 'demo' ? '#f59e0b' : '#10b981', fontWeight: 700 }}>{appMode === 'demo' ? '⚡ DEMO MODE' : '🟢 LIVE MODE'}</span>
+          <span style={{ color: !isOnline ? '#f59e0b' : (appMode === 'demo' ? '#f59e0b' : '#10b981'), fontWeight: 700 }}>
+            {!isOnline ? '⚠️ OFFLINE MODE' : (appMode === 'demo' ? '⚡ DEMO MODE' : '🟢 LIVE MODE')}
+          </span>
         </div>
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
           <Shield size={11} /> Live Multi-Hazard Monitoring
