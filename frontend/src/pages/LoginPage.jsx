@@ -1,89 +1,158 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check, Eye, EyeOff, ArrowRight } from 'lucide-react'
+import { Eye, EyeOff, ArrowRight } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import './LoginPage.css'
 
-const ROLES = [
-  { value: 'community',  name: 'Community Member', desc: 'Browse alerts and stay informed in your area',   icon: '👥' },
-  { value: 'reporter',   name: 'Reporter',         desc: 'Submit hazard reports from the field',           icon: '📢' },
-  { value: 'verifier',   name: 'Verifier',         desc: 'Review and confirm submitted reports',           icon: '🔍' },
-  { value: 'corrector',  name: 'Corrector',        desc: 'Apply corrections to verified alerts',           icon: '🛠️' },
-  { value: 'admin',      name: 'Admin',            desc: 'Full platform oversight and management',         icon: '🛡️' },
-]
-
 export default function LoginPage() {
-  const { login } = useAuth() // assumed signature: login({ name, role })
+  const { login, register } = useAuth()
   const navigate = useNavigate()
 
-  const [selectedRole, setSelectedRole] = useState('')
+  const [mode, setMode] = useState('signin') // 'signin' | 'signup'
   const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
-  function handleSubmit(e) {
+  const isSignUp = mode === 'signup'
+
+  function switchMode(nextMode) {
+    setMode(nextMode)
+    setError('')
+  }
+
+  async function handleSubmit(e) {
     e.preventDefault()
     setError('')
 
-    if (!selectedRole) {
-      setError('Please select a role to continue.')
+    if (isSignUp && !name.trim()) {
+      setError('Please enter your full name.')
       return
     }
-    if (!name.trim()) {
-      setError('Please enter your name.')
+    if (!email.trim()) {
+      setError('Please enter your email address.')
+      return
+    }
+    if (isSignUp) {
+      const digits = phone.replace(/\D/g, '')
+      if (!digits) {
+        setError('Phone number is mandatory for receiving live alerts.')
+        return
+      }
+      if (digits.length < 10 || digits.length > 15) {
+        setError('Please enter a valid 10–15 digit phone number (e.g. 7848043864).')
+        return
+      }
+    }
+    if (!password) {
+      setError('Please enter your password.')
+      return
+    }
+    if (isSignUp && password.length < 6) {
+      setError('Password must be at least 6 characters.')
       return
     }
 
-    login({ name: name.trim(), role: selectedRole })
-    navigate('/dashboard')
+    setSubmitting(true)
+    try {
+      if (isSignUp) {
+        await register({ name, email, phone: phone.trim(), password })
+      } else {
+        await login({ email, password })
+      }
+      navigate('/dashboard')
+    } catch (err) {
+      setError(err.message || 'Authentication failed')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
     <div className="login-page">
-
       <div>
-        <h1 className="login-title">Sign In</h1>
-        <p className="login-subtitle">Select your role, then enter your details to continue.</p>
+        <h1 className="login-title">{isSignUp ? 'Create Account' : 'Sign In'}</h1>
+        <p className="login-subtitle">
+          {isSignUp
+            ? 'Join HazardLens as a community member to report and track local hazards.'
+            : 'Sign in with your HazardLens email and password.'}
+        </p>
       </div>
 
-      <div className="login-roles">
-        {ROLES.map(r => (
-          <button
-            key={r.value}
-            type="button"
-            className={`login-role-btn ${selectedRole === r.value ? 'login-role-btn--active' : ''}`}
-            onClick={() => setSelectedRole(r.value)}
-            aria-pressed={selectedRole === r.value}
-          >
-            <span className="login-role-icon">{r.icon}</span>
-            <div>
-              <p className="login-role-name">{r.name}</p>
-              <p className="login-role-desc">{r.desc}</p>
-            </div>
-            {selectedRole === r.value && (
-              <span className="login-role-check">
-                <Check size={10} strokeWidth={3} />
-              </span>
-            )}
-          </button>
-        ))}
+      <div className="login-tabs" role="tablist" aria-label="Authentication mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!isSignUp}
+          className={`login-tab-btn ${!isSignUp ? 'login-tab-btn--active' : ''}`}
+          onClick={() => switchMode('signin')}
+        >
+          Sign In
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isSignUp}
+          className={`login-tab-btn ${isSignUp ? 'login-tab-btn--active' : ''}`}
+          onClick={() => switchMode('signup')}
+        >
+          Create Account
+        </button>
       </div>
 
       <form className="login-form" onSubmit={handleSubmit}>
+        {isSignUp && (
+          <div className="login-field">
+            <label className="login-field-label" htmlFor="login-name">Full name</label>
+            <input
+              id="login-name"
+              className="input"
+              type="text"
+              placeholder="Enter your full name"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              autoComplete="name"
+            />
+          </div>
+        )}
 
         <div className="login-field">
-          <label className="login-field-label" htmlFor="login-name">Full name</label>
+          <label className="login-field-label" htmlFor="login-email">Email</label>
           <input
-            id="login-name"
+            id="login-email"
             className="input"
-            type="text"
-            placeholder="Enter your name"
-            value={name}
-            onChange={e => setName(e.target.value)}
-            autoComplete="name"
+            type="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+            autoComplete="email"
           />
         </div>
+
+        {isSignUp && (
+          <div className="login-field">
+            <label className="login-field-label" htmlFor="login-phone">
+              Phone number <span className="login-required-mark">*</span>
+            </label>
+            <input
+              id="login-phone"
+              className="input"
+              type="tel"
+              inputMode="tel"
+              required
+              placeholder="e.g. 7848043864"
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              autoComplete="tel"
+            />
+            <span className="login-field-hint">
+              Mandatory for live hazard &amp; Web Push alert delivery.
+            </span>
+          </div>
+        )}
 
         <div className="login-field">
           <label className="login-field-label" htmlFor="login-password">Password</label>
@@ -92,10 +161,10 @@ export default function LoginPage() {
               id="login-password"
               className="input"
               type={showPassword ? 'text' : 'password'}
-              placeholder="Enter your password"
+              placeholder={isSignUp ? 'Create a password (min 6 chars)' : 'Enter your password'}
               value={password}
               onChange={e => setPassword(e.target.value)}
-              autoComplete="current-password"
+              autoComplete={isSignUp ? 'new-password' : 'current-password'}
             />
             <button
               type="button"
@@ -110,13 +179,13 @@ export default function LoginPage() {
 
         {error && <p className="login-error">{error}</p>}
 
-        <button type="submit" className="btn btn-primary login-submit-btn">
-          Sign In
+        <button type="submit" className="btn btn-primary login-submit-btn" disabled={submitting}>
+          {submitting
+            ? (isSignUp ? 'Creating Account...' : 'Signing In...')
+            : (isSignUp ? 'Create Account' : 'Sign In')}
           <ArrowRight size={16} />
         </button>
-
       </form>
-
     </div>
   )
 }

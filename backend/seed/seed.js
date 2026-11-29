@@ -17,6 +17,7 @@ dns.setServers(['1.1.1.1', '8.8.8.8'])
 import 'dotenv/config'
 import mongoose from 'mongoose'
 import User from '../models/User.js'
+import Admin from '../models/Admin.js'
 import Alert from '../models/Alert.js'
 import Notification from '../models/Notification.js'
 import DataSource from '../models/DataSource.js'
@@ -30,6 +31,7 @@ const USERS = [
   {
     name: 'Maya Chen',
     email: 'maya.chen@riverdale.gov',
+    phone: '7848043864',
     role: 'community',
     department: 'Riverdale Community',
     reportsCount: 1,
@@ -37,6 +39,7 @@ const USERS = [
   {
     name: 'Jordan Lee',
     email: 'jordan.lee@hazardlens.io',
+    phone: '5550102002',
     role: 'reporter',
     department: 'Field Operations',
     reportsCount: 2,
@@ -44,6 +47,7 @@ const USERS = [
   {
     name: 'Sam Rivera',
     email: 'sam.rivera@hazardlens.io',
+    phone: '5550103003',
     role: 'verifier',
     department: 'Safety Compliance',
     reportsCount: 0,
@@ -51,14 +55,17 @@ const USERS = [
   {
     name: 'Alex Morgan',
     email: 'alex.morgan@hazardlens.io',
+    phone: '5550104004',
     role: 'corrector',
     department: 'Emergency Response',
     reportsCount: 0,
   },
+]
+
+const ADMINS = [
   {
     name: 'Dr. Priya Nair',
     email: 'priya.nair@hazardlens.io',
-    role: 'admin',
     department: 'Administration',
     reportsCount: 0,
   },
@@ -295,6 +302,7 @@ async function seed() {
   // Clear existing data
   await Promise.all([
     User.deleteMany({}),
+    Admin.deleteMany({}),
     Alert.deleteMany({}),
     Notification.deleteMany({}),
     DataSource.deleteMany({}),
@@ -312,7 +320,15 @@ async function seed() {
     users[u.role] = user
     console.log(`  + User: ${user.name} (${user.role}) — ${user.email}`)
   }
-  console.log(`✓ Created ${USERS.length} users (password: "${DEFAULT_PASSWORD}")`)
+  for (const a of ADMINS) {
+    const admin = await Admin.create({
+      ...a,
+      passwordHash: DEFAULT_PASSWORD,
+    })
+    users.admin = admin
+    console.log(`  + Admin (admins collection): ${admin.name} — ${admin.email}`)
+  }
+  console.log(`✓ Created ${USERS.length} users and ${ADMINS.length} admin (password: "${DEFAULT_PASSWORD}")`)
 
   // Seed alerts
   const createdAlerts = []
@@ -423,6 +439,9 @@ async function seed() {
   console.log('─'.repeat(50))
   for (const u of USERS) {
     console.log(`  ${u.role.padEnd(12)} ${u.email.padEnd(30)} ${DEFAULT_PASSWORD}`)
+  }
+  for (const a of ADMINS) {
+    console.log(`  ${'admin'.padEnd(12)} ${a.email.padEnd(30)} ${DEFAULT_PASSWORD} (admins collection)`)
   }
   console.log('─'.repeat(50))
 

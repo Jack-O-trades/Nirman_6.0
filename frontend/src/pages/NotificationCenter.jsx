@@ -1,15 +1,30 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { io } from 'socket.io-client'
 import {
   Bell, BellRing, BellOff, AlertTriangle, AlertCircle, ShieldCheck,
   CheckCircle2, Radio, Volume2, VolumeX, Flame, Waves, Wind,
   Thermometer, Activity, Wrench, Clock, MapPin, Filter, Search,
   X, ChevronRight, SlidersHorizontal, Layers, ExternalLink, Check,
   RotateCcw, Info, Sparkles, Smartphone, MessageSquare, Compass,
-  Eye, Archive, Shield, Zap, RefreshCw
+  Eye, Archive, Shield, Zap, RefreshCw, Phone, Send, Database
 } from 'lucide-react'
 import { useAlerts } from '../context/AlertsContext'
+import { useAuth } from '../context/AuthContext'
+import {
+  DEMO_PHONE_NUMBER,
+  getServiceWorkerDiagnostics,
+  ensureServiceWorkerRegistered,
+  subscribePermanentPush,
+  fetchSavedSubscriptions,
+  unsubscribePermanentPush,
+  sendDemoPushAlert,
+  getStoredPushMeta,
+  showServiceWorkerNotification,
+} from '../services/pushService'
 import './NotificationCenter.css'
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
 
 /* ─── Base Disaster Telemetry Data ─── */
 const BASE_URGENT_DISPATCHES = [
@@ -264,6 +279,7 @@ function NotificationHazardIcon({ type, className = '' }) {
 export default function NotificationCenter() {
   const navigate = useNavigate()
   const { alerts } = useAlerts()
+  const { user, token } = useAuth()
 
   // State
   const [searchQuery, setSearchQuery] = useState('')
@@ -275,8 +291,28 @@ export default function NotificationCenter() {
   const [acknowledgedIds, setAcknowledgedIds] = useState(new Set(['a-004']))
   const [dismissedIds, setDismissedIds] = useState(new Set())
   const [selectedTone, setSelectedTone] = useState('tactical')
+  const selectedToneRef = useRef(selectedTone)
+  useEffect(() => {
+    selectedToneRef.current = selectedTone
+  }, [selectedTone])
   const [isPlayingSound, setIsPlayingSound] = useState(false)
   const [toastMessage, setToastMessage] = useState(null)
+
+  // Live Web Push & Demo (7848043864) State
+  const [pushPhone, setPushPhone] = useState(user?.phone || DEMO_PHONE_NUMBER)
+  const [swDiag, setSwDiag] = useState(null)
+  const [savedSubs, setSavedSubs] = useState(() => {
+    const stored = getStoredPushMeta()
+    return stored ? [stored] : []
+  })
+  const [pushSubscribing, setPushSubscribing] = useState(false)
+  const [demoSending, setDemoSending] = useState(false)
+  const [demoTitle, setDemoTitle] = useState('Flash Flood Alert — Live Web Push Demo')
+  const [demoBody, setDemoBody] = useState(`Critical flood alert dispatched to ${DEMO_PHONE_NUMBER}. Move to higher ground immediately.`)
+  const [demoSeverity, setDemoSeverity] = useState('critical')
+  const [pushStatusMsg, setPushStatusMsg] = useState(null)
+  const [pushErrorMsg, setPushErrorMsg] = useState(null)
+  const [livePushItems, setLivePushItems] = useState([])
 
   // Geospatial zone subscriptions
   const [zoneSubs, setZoneSubs] = useState({
@@ -299,6 +335,167 @@ export default function NotificationCenter() {
     setToastMessage(msg)
     setTimeout(() => setToastMessage(null), 3200)
   }, [])
+
+  const appendLiveNotification = useCallback((payload) => {
+    const id = payload.id || `push-${Date.now()}`
+    const item = {
+      id,
+      title: payload.title || 'Live Web Push Alert',
+      area: payload.phone ? `Alert Relay • ${payload.phone}` : 'Live Push Broadcast',
+      zoneKey: 'Zone 1',
+      hazardType: 'river',
+      category: 'action',
+      chips: [
+        { label: 'Web Push API', type: 'source' },
+        { label: payload.phone ? `Phone ${payload.phone}` : 'PushManager', type: 'sensor' },
+        { label: `${(payload.severity || 'critical').toUpperCase()} LIVE`, type: payload.severity === 'critical' ? 'critical' : 'warning' },
+      ],
+      issued: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      timestamp: 'Just Now',
+      confidence: 96,
+      confidenceLevel: 'High',
+      action: payload.body || 'Check active emergency instructions.',
+      severity: payload.severity || 'critical',
+      unread: true,
+      acknowledged: false,
+    }
+    setLivePushItems(prev => (prev.some(p => p.id === item.id) ? prev : [item, ...prev]))
+  }, [])
+
+  const refreshPushDiagnostics = useCallback(async (phoneOverride) => {
+    const diag = await getServiceWorkerDiagnostics()
+    setSwDiag(diag)
+    const target = phoneOverride ?? pushPhone
+    if (target && target.replace(/\D/g, '').length >= 10) {
+      try {
+        const subs = await fetchSavedSubscriptions({ phone: target, token })
+        setSavedSubs(subs)
+      } catch {
+        // Keep existing cached subscriptions if backend unreachable
+      }
+    }
+  }, [pushPhone, token])
+
+  // Check Service Worker + saved subscriptions on mount & listen for SW/Socket live pushes
+  useEffect(() => {
+    ensureServiceWorkerRegistered()
+      .catch(() => null)
+      .finally(() => refreshPushDiagnostics())
+  }, [refreshPushDiagnostics])
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return undefined
+    const handleSwMessage = (event) => {
+      if (event.data?.type === 'PUSH_RECEIVED' && event.data?.payload) {
+        appendLiveNotification(event.data.payload)
+        playTonePreview(selectedToneRef.current)
+        showToast(`Live Web Push received: ${event.data.payload.title}`)
+        refreshPushDiagnostics()
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', handleSwMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage)
+  }, [appendLiveNotification, refreshPushDiagnostics, showToast])
+
+  useEffect(() => {
+    const socket = io(API_BASE_URL, { transports: ['websocket', 'polling'] })
+    const cleanPushPhone = String(pushPhone || '').replace(/\D/g, '')
+    const joinRooms = () => {
+      if (user?.id) socket.emit('join:user', user.id)
+      if (user?.phone) socket.emit('join:phone', user.phone)
+      if (cleanPushPhone) socket.emit('join:phone', cleanPushPhone)
+      savedSubs.forEach((s) => {
+        if (s?.subscriptionId) socket.emit('join:push-sub', s.subscriptionId)
+      })
+    }
+
+    socket.on('connect', joinRooms)
+    joinRooms()
+
+    socket.on('notification:new', (notif) => {
+      appendLiveNotification(notif)
+      playTonePreview(selectedToneRef.current)
+      showToast(`Live alert: ${notif.title}`)
+    })
+    socket.on('notification:demo', (notif) => {
+      appendLiveNotification(notif)
+    })
+    socket.on('push:relay', async (payload) => {
+      await showServiceWorkerNotification(payload)
+      appendLiveNotification(payload)
+      playTonePreview(selectedToneRef.current)
+      showToast(`Service Worker Alert: ${payload.title}`)
+      refreshPushDiagnostics()
+    })
+    return () => socket.disconnect()
+  }, [user?.id, user?.phone, pushPhone, savedSubs, appendLiveNotification, refreshPushDiagnostics, showToast])
+
+  const handleAllowAndSubscribe = async () => {
+    setPushSubscribing(true)
+    setPushErrorMsg(null)
+    setPushStatusMsg(null)
+    try {
+      const res = await subscribePermanentPush({ phone: pushPhone, token })
+      const modeNote =
+        res.deliveryMode === 'sw-socket-relay'
+          ? ' (Browser FCM push service unavailable — bound via permanent Service Worker Socket Relay)'
+          : ' (Native PushManager VAPID subscription)'
+      setPushStatusMsg(
+        `${res.message} Permanent ID: ${res.subscription.subscriptionId}${modeNote}`
+      )
+      await refreshPushDiagnostics(pushPhone)
+      showToast(`Permanent subscription saved for ${res.subscription.phone}`)
+    } catch (err) {
+      setPushErrorMsg(err.message || 'Failed to subscribe to Web Push.')
+    } finally {
+      setPushSubscribing(false)
+    }
+  }
+
+  const handleVerifyServiceWorker = async () => {
+    setPushErrorMsg(null)
+    try {
+      const info = await ensureServiceWorkerRegistered()
+      await refreshPushDiagnostics()
+      showToast(`Service Worker active (${info.state})`)
+    } catch (err) {
+      setPushErrorMsg(err.message || 'Service Worker verification failed.')
+    }
+  }
+
+  const handleSendDemoPush = async () => {
+    setDemoSending(true)
+    setPushErrorMsg(null)
+    setPushStatusMsg(null)
+    try {
+      const result = await sendDemoPushAlert({
+        phone: pushPhone || DEMO_PHONE_NUMBER,
+        title: demoTitle,
+        body: demoBody,
+        severity: demoSeverity,
+        token,
+      })
+      setPushStatusMsg(result.message)
+      if (result.matchedSubscriptions === 0) {
+        setPushErrorMsg(result.message)
+      } else {
+        playTonePreview(selectedTone)
+        showToast(`Web Push delivered to ${result.phone}`)
+        await refreshPushDiagnostics(result.phone)
+      }
+    } catch (err) {
+      setPushErrorMsg(err.message || 'Demo Web Push dispatch failed.')
+    } finally {
+      setDemoSending(false)
+    }
+  }
+
+  const handleUnsubscribe = async (subscriptionId, endpoint) => {
+    setPushErrorMsg(null)
+    await unsubscribePermanentPush({ endpoint, subscriptionId, token })
+    await refreshPushDiagnostics()
+    setPushStatusMsg('Push subscription deactivated.')
+  }
 
   // Live dynamic urgent alerts from AlertsContext
   const dynamicUrgent = useMemo(() => {
@@ -339,9 +536,9 @@ export default function NotificationCenter() {
     })
   }, [alerts, readIds, acknowledgedIds])
 
-  // Combine static and dynamic urgent feeds (deduplicating by id)
+  // Combine live push, dynamic, and static urgent feeds (deduplicating by id)
   const allUrgent = useMemo(() => {
-    const combined = [...dynamicUrgent]
+    const combined = [...livePushItems, ...dynamicUrgent]
     BASE_URGENT_DISPATCHES.forEach(base => {
       if (!combined.some(c => c.id === base.id)) {
         combined.push({
@@ -352,7 +549,7 @@ export default function NotificationCenter() {
       }
     })
     return combined.filter(item => !dismissedIds.has(item.id))
-  }, [dynamicUrgent, readIds, acknowledgedIds, dismissedIds])
+  }, [livePushItems, dynamicUrgent, readIds, acknowledgedIds, dismissedIds])
 
   const allSensors = useMemo(() => {
     return SENSOR_FIELD_UPDATES.map(item => ({
@@ -603,6 +800,174 @@ export default function NotificationCenter() {
                 <li>• Infrastructure drill confirmations</li>
               </ul>
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* =====================================================================
+          2B. LIVE WEB PUSH API & SERVICE WORKER DEMO (7848043864)
+          ===================================================================== */}
+      <section className="nc-push-panel" aria-label="Web Push API and Demo Relay">
+        <div className="nc-push-header">
+          <div className="nc-push-title-group">
+            <div className="nc-push-icon-pod">
+              <BellRing size={18} />
+            </div>
+            <div>
+              <div className="nc-push-title-row">
+                <h2 className="nc-push-title">Live Web Push Relay &amp; Permanent Subscription</h2>
+                <span className="nc-push-demo-badge">DEMO: {DEMO_PHONE_NUMBER}</span>
+              </div>
+              <p className="nc-push-sub">
+                Double-checked Service Worker + Browser PushManager subscription stored permanently in MongoDB.
+              </p>
+            </div>
+          </div>
+
+          <div className="nc-push-diag-pills">
+            <span className={`nc-diag-pill ${swDiag?.swRegistered ? 'nc-diag-pill--ok' : 'nc-diag-pill--warn'}`}>
+              SW: {swDiag ? `${swDiag.swState}` : 'Checking...'}
+            </span>
+            <span className={`nc-diag-pill ${swDiag?.permission === 'granted' ? 'nc-diag-pill--ok' : 'nc-diag-pill--warn'}`}>
+              Permission: {swDiag?.permission || 'checking'}
+            </span>
+            <span className={`nc-diag-pill ${swDiag?.hasBrowserSubscription || savedSubs.length > 0 ? 'nc-diag-pill--ok' : 'nc-diag-pill--muted'}`}>
+              Push: {swDiag?.hasBrowserSubscription ? 'PushManager' : savedSubs.length > 0 ? 'SW Relay Active' : 'Not Subscribed'}
+            </span>
+            <button
+              type="button"
+              className="nc-btn nc-btn--outline nc-btn--xs"
+              onClick={handleVerifyServiceWorker}
+              title="Verify Service Worker registration"
+            >
+              <RefreshCw size={12} />
+              <span>Verify SW</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="nc-push-grid">
+          {/* Step 1: Bind Phone & Create Permanent Subscription */}
+          <div className="nc-push-box">
+            <div className="nc-push-box-head">
+              <span className="nc-push-step">1</span>
+              <span className="nc-push-box-title">Allow Notifications &amp; Save Permanent DB Subscription</span>
+            </div>
+
+            <div className="nc-push-phone-row">
+              <div className="nc-push-input-wrap">
+                <Phone size={14} className="nc-push-input-ico" />
+                <input
+                  type="tel"
+                  className="nc-push-input"
+                  value={pushPhone}
+                  onChange={(e) => setPushPhone(e.target.value)}
+                  placeholder="Enter alert phone number (e.g. 7848043864)"
+                  aria-label="Alert phone number for push subscription"
+                />
+              </div>
+              {pushPhone !== DEMO_PHONE_NUMBER && (
+                <button
+                  type="button"
+                  className="nc-btn nc-btn--outline nc-btn--xs"
+                  onClick={() => setPushPhone(DEMO_PHONE_NUMBER)}
+                >
+                  Use {DEMO_PHONE_NUMBER}
+                </button>
+              )}
+              <button
+                type="button"
+                className="nc-btn nc-btn--push-primary"
+                onClick={handleAllowAndSubscribe}
+                disabled={pushSubscribing}
+              >
+                <BellRing size={14} />
+                <span>{pushSubscribing ? 'Subscribing...' : 'Allow & Subscribe'}</span>
+              </button>
+            </div>
+
+            {savedSubs.length > 0 ? (
+              <div className="nc-push-sub-list">
+                {savedSubs.map((sub) => (
+                  <div key={sub.subscriptionId} className="nc-push-sub-item">
+                    <div className="nc-push-sub-meta">
+                      <span className="nc-push-perm-badge">
+                        <Database size={11} /> PERMANENT • {sub.deliveryMode === 'sw-socket-relay' ? 'SW RELAY' : 'WEB PUSH'}
+                      </span>
+                      <span className="nc-push-sub-id">ID: <code>{sub.subscriptionId}</code></span>
+                      <span className="nc-push-sub-phone">Phone: <strong>{sub.phone}</strong></span>
+                      <span className="nc-push-sub-count">Deliveries: {sub.deliveryCount ?? 0}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="nc-btn nc-btn--outline nc-btn--xs"
+                      onClick={() => handleUnsubscribe(sub.subscriptionId, sub.endpoint)}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="nc-push-empty-hint">
+                No permanent PushManager subscription saved yet for <strong>{pushPhone || DEMO_PHONE_NUMBER}</strong>. Click <strong>Allow &amp; Subscribe</strong> to generate a unique permanent subscription in MongoDB.
+              </p>
+            )}
+          </div>
+
+          {/* Step 2: Demo Dispatch on 7848043864 */}
+          <div className="nc-push-box">
+            <div className="nc-push-box-head">
+              <span className="nc-push-step">2</span>
+              <span className="nc-push-box-title">Send Live Web Push Demo ({pushPhone || DEMO_PHONE_NUMBER})</span>
+            </div>
+
+            <div className="nc-push-demo-fields">
+              <input
+                type="text"
+                className="nc-push-input nc-push-input--plain"
+                value={demoTitle}
+                onChange={(e) => setDemoTitle(e.target.value)}
+                placeholder="Alert title"
+                aria-label="Demo alert title"
+              />
+              <div className="nc-push-demo-row2">
+                <input
+                  type="text"
+                  className="nc-push-input nc-push-input--plain"
+                  value={demoBody}
+                  onChange={(e) => setDemoBody(e.target.value)}
+                  placeholder="Alert message body"
+                  aria-label="Demo alert message"
+                />
+                <select
+                  className="nc-push-sev-select"
+                  value={demoSeverity}
+                  onChange={(e) => setDemoSeverity(e.target.value)}
+                  aria-label="Demo alert severity"
+                >
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                </select>
+                <button
+                  type="button"
+                  className="nc-btn nc-btn--push-send"
+                  onClick={handleSendDemoPush}
+                  disabled={demoSending}
+                >
+                  <Send size={14} />
+                  <span>{demoSending ? 'Sending...' : `Send Demo Push`}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {(pushStatusMsg || pushErrorMsg) && (
+          <div className={`nc-push-feedback ${pushErrorMsg ? 'nc-push-feedback--err' : 'nc-push-feedback--ok'}`}>
+            {pushErrorMsg ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+            <span>{pushErrorMsg || pushStatusMsg}</span>
           </div>
         )}
       </section>

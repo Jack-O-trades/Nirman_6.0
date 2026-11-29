@@ -1,6 +1,13 @@
 import { Router } from 'express'
 import Notification from '../models/Notification.js'
 import { requireAuth } from '../middleware/auth.middleware.js'
+import {
+  isMongoConnected,
+  memListNotifications,
+  memUnreadNotificationCount,
+  memMarkNotificationRead,
+  memMarkAllNotificationsRead,
+} from '../services/memoryStore.service.js'
 
 const router = Router()
 
@@ -14,6 +21,23 @@ router.use(requireAuth)
 router.get('/', async (req, res, next) => {
   try {
     const { page = 1, limit = 30, unreadOnly } = req.query
+
+    if (!isMongoConnected()) {
+      const { notifications, total } = memListNotifications(req.user._id, {
+        page,
+        limit,
+        unreadOnly: unreadOnly === 'true',
+      })
+      return res.json({
+        notifications,
+        pagination: {
+          page: Number(page),
+          limit: Number(limit),
+          total,
+          totalPages: Math.ceil(total / Number(limit)),
+        },
+      })
+    }
 
     const filter = { userId: req.user._id }
     if (unreadOnly === 'true') filter.read = false
@@ -59,6 +83,9 @@ router.get('/', async (req, res, next) => {
  */
 router.get('/unread-count', async (req, res, next) => {
   try {
+    if (!isMongoConnected()) {
+      return res.json({ count: memUnreadNotificationCount(req.user._id) })
+    }
     const count = await Notification.countDocuments({
       userId: req.user._id,
       read: false,
@@ -75,6 +102,11 @@ router.get('/unread-count', async (req, res, next) => {
  */
 router.patch('/:id/read', async (req, res, next) => {
   try {
+    if (!isMongoConnected()) {
+      const notif = memMarkNotificationRead(req.params.id, req.user._id)
+      if (!notif) return res.status(404).json({ error: 'Notification not found' })
+      return res.json({ notification: notif })
+    }
     const notif = await Notification.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id },
       { $set: { read: true } },
@@ -95,6 +127,9 @@ router.patch('/:id/read', async (req, res, next) => {
  */
 router.patch('/read-all', async (req, res, next) => {
   try {
+    if (!isMongoConnected()) {
+      return res.json({ updated: memMarkAllNotificationsRead(req.user._id) })
+    }
     const result = await Notification.updateMany(
       { userId: req.user._id, read: false },
       { $set: { read: true } }

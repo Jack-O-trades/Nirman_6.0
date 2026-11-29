@@ -12,6 +12,7 @@ import cors from 'cors'
 import authRoutes from './routes/auth.routes.js'
 import alertsRoutes from './routes/alerts.routes.js'
 import notificationsRoutes from './routes/notifications.routes.js'
+import pushRoutes from './routes/push.routes.js'
 import adminRoutes from './routes/admin.routes.js'
 import routingRoutes from './routes/routing.routes.js'
 import demoRoutes from './routes/demo.routes.js'
@@ -21,12 +22,13 @@ import floodCctvRoutes from './routes/flood-cctv.routes.js'
 
 // Services
 import { initRealtime } from './services/realtime.service.js'
+import { initWebPush } from './services/push.service.js'
 
 const app = express()
 const httpServer = createServer(app)
 
 // ─── CORS ────────────────────────────────────────────────────
-const corsOrigin = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : ['http://localhost:5173', 'http://localhost:5174']
+const corsOrigin = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:4173']
 app.use(cors({ origin: corsOrigin, credentials: true }))
 
 // ─── Body parsing ────────────────────────────────────────────
@@ -46,6 +48,7 @@ app.set('io', io)
 app.use('/api/auth', authRoutes)
 app.use('/api/alerts', alertsRoutes)
 app.use('/api/notifications', notificationsRoutes)
+app.use('/api/push', pushRoutes)
 app.use('/api/admin', adminRoutes)
 app.use('/api/routes', routingRoutes)
 app.use('/api/demo', demoRoutes)
@@ -80,6 +83,7 @@ async function start() {
     }
 
     await ensureLocationDb();
+    await initWebPush().catch(err => console.warn('⚠ Web Push init skipped:', err.message));
     const { default: searchRoutes } = await import('./routes/search.routes.js');
     app.use('/api/search', searchRoutes);
 

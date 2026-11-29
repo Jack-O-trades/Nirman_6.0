@@ -11,6 +11,8 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { useTheme } from '../context/ThemeContext'
 import './LandingPage.css'
 
+
+
 /* ── Brand logo SVG ── */
 function ShieldLogo({ size = 40 }) {
   return (

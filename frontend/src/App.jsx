@@ -14,6 +14,7 @@ import AuthLayout from './components/layout/AuthLayout'
 // Pages
 import LandingPage from './pages/LandingPage'
 import LoginPage from './pages/LoginPage'
+import AdminLoginPage from './pages/AdminLoginPage'
 import DashboardPage from './pages/DashboardPage'
 import LiveMapPage from './pages/LiveMapPage'
 import AlertDetailPage from './pages/AlertDetailPage'
@@ -50,14 +51,22 @@ function PublicRoute({ children }) {
   return children
 }
 
+function AdminRoute({ children }) {
+  const { user, caps } = useAuth()
+  if (user && caps?.canAdmin) return <Navigate to="/dashboard/admin" replace />
+  return children
+}
+
 function AppRoutes() {
-  useOfflineSync()
+  const { token } = useAuth()
+  useOfflineSync(token)
 
   return (
     <Routes>
       {/* Public */}
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<PublicRoute><AuthLayout><LoginPage /></AuthLayout></PublicRoute>} />
+      <Route path="/admin" element={<AdminRoute><AuthLayout><AdminLoginPage /></AuthLayout></AdminRoute>} />
 
       {/* Protected — App Shell */}
       <Route path="/dashboard" element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>

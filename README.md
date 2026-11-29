@@ -1,362 +1,284 @@
-# HazardLens
-**AI-Powered Multi-Hazard Detection, Risk Assessment & Safe Route Recommendation⚠️**
+# NIRMAN 6.0 — HACKNATION 2026
 
-## Overview
-Traditional navigation systems primarily optimize for distance and time. However, they often fail to account for active hazards such as flooding, road blockages, heavy rainfall, landslides, or other localized incidents. 
+Welcome to the **NIRMAN 6.0 HACKNATION** project repository.
 
-Instead of simply asking, *"What is the fastest route?"*, HazardLens asks, *"What is the safest practical route given the current hazard situation?"*
+This repository follows a **team-based Git collaboration workflow**. Each participating team has a dedicated branch in the original NIRMAN repository and one designated **team leader**, who maintains the team's fork of the original repository.
 
-**Core Pipeline:**
-Detect hazard → Locate hazard → Assess risk → Generate route candidates → Evaluate route exposure → Recommend safer route.
+Team members collaborate through the team leader's fork using their own individual working branches. Their contributions are reviewed and merged into the team's shared branch before the team leader submits the final work to the original repository.
 
----
+The workflow consists of two stages:
 
-## Key Features
-
-### Multi-Hazard Monitoring
-HazardLens geographically represents reported hazards and visualizes them directly on an interactive map.
-
-### Image-Based Hazard Recognition
-The platform uses a YOLOv8 computer vision model to identify hazards from uploaded visual evidence. It extracts hazard and risk information and associates it with geographic coordinates, validating the presence of floods, fires, potholes, landslides, or road blockages.
-
-### AI Route Risk Assessment
-Instead of a single path, OSRM (Open Source Routing Machine) generates multiple route candidates (including forced detours around hazards). The Python AI service evaluates these candidates based on:
-- Distance
-- Hazard exposure
-- Environmental risk
-- Final route score
-- Safety classification
-
-Routes are mathematically classified as safe or unsafe based on proximity to active hazard exclusion zones.
-
-### Safe Route Recommendation
-After the AI analysis is complete, the application returns a primary **recommended route**, alongside ranked **alternative routes**, and explicitly flags **unsafe routes**.
-
-### Rural and Local Location Search
-To improve search coverage for villages and rural locations that standard geocoders often miss, HazardLens incorporates a massive localized SQLite database utilizing SQLite FTS5 (Full-Text Search). 
-It contains approximately 1.48 million indexed location records sourced from government datasets (LGD/PMGSY).
-**Workflow:** Local SQLite/FTS5 search → contextual matching/prefix search → Nominatim fallback when necessary.
-
-### Interactive Map
-The frontend interface dynamically displays:
-- User location
-- Destination
-- Hazard zones (with severity radii)
-- Recommended route
-- Alternative routes
-- Unsafe routes
-- Route navigation information
-
----
-
-## How HazardLens Works
-
-```text
-       User
-        │
-        ▼
- Location Search / Hazard Input
-        │
-        ▼
-  Node.js Backend
-        │
-        ▼
- OSRM Route Generation
-  (Includes Detours)
-        │
-        ▼
-  Route Candidates
-        │
-        ▼
- Python AI Route Analysis
- (hazardlens-ai service)
-        │
-        ▼
- Hazard Exposure + Environmental Risk + Route Score
-        │
-        ▼
- Safe / Unsafe Classification
-        │
-        ▼
- Recommended Route
-        │
-        ▼
- Map Visualization
-```
-
-**The Node.js → Python AI Bridge:** 
-The Node.js backend handles client requests and OSRM communication. Once route candidates are generated, the Node server packages the route geometries alongside active hazard coordinates and dispatches them via HTTP POST to the standalone Python AI service. The Python engine runs the Dijkstra-based multi-objective scoring and returns the classified, ranked routes back to Node.js.
-
----
-
-## System Architecture
-
-**Frontend:**
-- React
-- Vite
-- MapLibre (for map rendering and GeoJSON routing)
-
-**Backend:**
-- Node.js
-- Express
-- REST APIs
-- `better-sqlite3`
-- AWS SDK (for automated database distribution)
-
-**AI:**
-- Python
-- FastAPI
-- Pydantic
-- Ultralytics YOLOv8 (for Image Detection)
-- Route Scoring & Graph Logic
-
-**Routing:**
-- OSRM (Open Source Routing Machine)
-
-**Databases:**
-- SQLite + FTS5 (for high-speed local location search)
-- MongoDB (for application data, users, and hazard reports)
-
-**Cloud:**
-- Amazon S3 (for distributing the prebuilt 349MB location database)
-
----
-
-## Route Intelligence
-
-The routing system does not blindly choose the shortest route. 
-
-When a user requests directions, OSRM produces candidate routes. If the primary route intersects a known hazard zone, the backend algorithmically computes perpendicular detours at various safe radii (e.g., 300m, 500m, 800m) to force OSRM to generate alternative safe paths. 
-
-These candidates and hazard data are sent to the Python AI service. The AI evaluates the physical distance against the hazard exposure penalty and environmental risks. Unsafe routes that breach the hazard radius are rejected. The algorithm mathematically normalizes these factors and returns the safest practical route as the top recommendation.
-
-```text
-[ Distance Cost ] + [ Hazard Penalty ] = Final Route Score (0.0 to 1.0)
-```
-
----
-
-## Hazard Image Recognition
-
-Visual evidence is crucial for verifying hazards. The `ai_service` provides an image recognition pipeline that identifies hazards from user uploads. Once recognized, the system can associate the hazard with specific geographic coordinates and risk severity, injecting verified data into the hazard-aware navigation workflow to protect other drivers.
-
----
-
-## Rural Location Search
-
-Finding remote rural settlements is notoriously difficult for standard map APIs. To fix this, HazardLens uses a highly optimized **SQLite** database equipped with **FTS5** (Full-Text Search).
-
-- **~1.48 million records** of local villages, subdistricts, and blocks.
-- **Local fast search** using prefix and contextual matching.
-- **Nominatim fallback** for locations outside the rural dataset.
-
-### S3 Distribution Model
-Because the database is approximately 349 MB, it is completely excluded from Git. Instead, the prebuilt database is stored in an Amazon S3 bucket. 
-
-```text
-Local DB exists in data/locations.db?
- ├─ Yes → Initialize local SQLite search API
- └─ No  → Download from Amazon S3 via SDK → Initialize search API
-```
-
----
-
-## APIs
-
-Below are the core endpoints driving the system:
-
-**`GET /api/search` (Node.js)**
-- **Purpose:** Fast location lookups against the SQLite FTS5 database.
-- **Request:** `?q=village_name`
-- **Response:** Returns an array of matched locations with coordinates, district, state, and a local source flag.
-
-**`GET /api/routes` (Node.js)**
-- **Purpose:** The primary routing gateway. 
-- **Request:** `startLng, startLat, endLng, endLat` (and optionally hazard arrays).
-- **Response:** Interacts with OSRM, calculates detours, bridges with the Python AI, and returns the final `recommended_route`, `alternatives`, and `unsafe_routes`.
-
-**`POST /analyze-route` (Python AI Service)**
-- **Purpose:** Evaluates route safety.
-- **Request:** Accepts a JSON payload of generated route `candidates` (GeoJSON geometries, distance, duration) and an array of `hazards`.
-- **Response:** Analyzes exposure, executes scoring logic, and returns ranked routes with `final_score` and `safety_status`.
-
----
-
-## Project Structure
-
-```text
-HazardLens/
-├── frontend/                 # React & Vite application (MapLibre UI)
-├── backend/                  # Node.js & Express server
-│   ├── routes/               # API endpoint definitions (search, routing, etc.)
-│   └── services/             # Core logic (e.g., locationDbDownloader.js)
-├── hazardlens-ai/            # Python AI Service for Route Intelligence
-│   └── tests/                # Route scoring logic unit tests
-├── ai_service/               # Python AI Service for YOLOv8 Image Detection
-└── data/                     # (Git ignored) Location for locations.db downloaded from S3
-```
-*Note: `locations.db` and raw datasets are intentionally excluded from version control and distributed via S3.*
+1. **Team collaboration:** Members push their work to individual branches in the team leader's fork and raise pull requests targeting the team's shared branch. The team leader reviews and merges these contributions.
+2. **Final team submission:** The team leader raises a pull request from the team's shared branch in their fork to the corresponding team branch in the original NIRMAN repository.
 
 ---
 
 ## Getting Started
 
-### Prerequisites
-- Node.js (v18+)
-- npm
-- Python 3.10+
-- Git
-- AWS Configuration (Required *only* if `data/locations.db` is not present locally)
+- **Team leaders:** Start with the [Team Leader Workflow](CONTRIBUTING.md#1-team-leader-workflow).
+- **Team members:** Follow the [Team Member Workflow](CONTRIBUTING.md#2-team-member-workflow).
+- **Everyone:** Read the [Collaboration and Safety Rules](CONTRIBUTING.md#3-collaboration-and-safety-rules).
 
-### Clone the Repository
-```bash
-git clone <repository-url>
-cd HazardLens
-```
-
-### Install Frontend
-```bash
-cd frontend
-npm install
-```
-
-### Install Backend
-```bash
-cd backend
-npm install
-```
-
-### Python Environment (hazardlens-ai)
-```bash
-cd hazardlens-ai
-pip install -r requirements.txt
-```
-
-### Environment Variables
-You must create a `.env` file in the `backend/` directory. Use the provided `backend/.env.example` as a template.
-
-**Required Placeholders:**
-```env
-PORT=3001
-NODE_ENV=development
-MONGO_URI=<your-mongodb-uri>
-JWT_SECRET=<your-jwt-secret>
-CORS_ORIGIN=http://localhost:5173
-PYTHON_AI_URL=http://127.0.0.1:8000
-
-# AWS S3 Location Database Download
-AWS_REGION=<your-region>
-S3_BUCKET=<your-bucket>
-LOCATION_DB_S3_KEY=database/locations.db
-AWS_ACCESS_KEY_ID=<your-aws-access-key>
-AWS_SECRET_ACCESS_KEY=<your-aws-secret-key>
-```
-*Note: AWS credentials should never be hardcoded into the codebase. Use IAM roles in production.*
+Refer to `CONTRIBUTING.md` for the complete Git setup instructions, commands, branching strategy, pull request process, and conflict-resolution guidelines.
 
 ---
 
-## Running the Project
+## Repository
 
-You must start the services in their respective environments.
+**Original repository:**
 
-**1. Python AI Service (hazardlens-ai)**
-```bash
-cd hazardlens-ai
-uvicorn app:app --reload
+[NirmanSilicon/Nirman_6.0](https://github.com/NirmanSilicon/Nirman_6.0)
+
+The original repository is a shared monorepo containing the work of all participating teams.
+
+Each team has an assigned branch in the original repository. The team leader must use the exact branch assigned by the organizers.
+
+Example branch names:
+
+```text
+team_alpha
+team_beta
+team_zeta
 ```
-*(Runs on `http://localhost:8000`. API docs available at `/docs`)*
 
-**2. Node.js Backend**
-```bash
-cd backend
-npm run dev
+**Important:** Do not independently create a replacement team branch or modify another team's branch. If your assigned branch is missing, contact the organizers.
+
+## Roles and Responsibilities
+
+### 1. Team Leader
+
+The team leader is responsible for managing the team's fork and coordinating contributions.
+
+Responsibilities:
+
+- Fork the original NIRMAN repository to their GitHub account.
+- Clone their fork to their local machine.
+- Add the original repository as the `upstream` remote.
+- Fetch the original repository's branches.
+- Set up the team's assigned branch in their fork.
+- Push and maintain the team's shared branch in their fork.
+- Invite all team members as collaborators to the fork.
+- Creating issues, sharing responsibilities among team members is entirely the responsibility of team   leader
+- Review and merge team members' pull requests into the shared team branch.
+- Coordinate contributions and resolve conflicts when necessary.
+- Ensure the team's final submission follows the repository guidelines.
+- Raise the final pull request from the team's shared branch to the corresponding team branch in the original NIRMAN repository.
+
+### 2. Team Members
+
+Each team member contributes through an individual working branch in the team leader's fork.
+
+Responsibilities:
+
+- Accept the team leader's collaborator invitation.
+- Directly clone the team leader's fork to their local machine.
+- Create an individual working branch.
+- Keep their branch updated with the team's shared branch.
+- Implement assigned tasks and commit their changes.
+- Push their individual branch to the team leader's fork.
+- Raise a pull request targeting the team's shared branch.
+- Address review feedback and coordinate with the team leader.
+- Avoid modifying or overwriting another member's work.
+
+---
+
+## Workflow at a Glance
+
+```text
+ORIGINAL NIRMAN REPOSITORY
+          |
+          | Team leader forks
+          v
+TEAM LEADER'S GITHUB FORK
+          |
+          | Team leader sets up the assigned
+          | team branch and invites collaborators
+          v
+TEAM MEMBERS CLONE THE LEADER'S FORK
+          |
+          | Each member creates an individual branch
+          v
+INDIVIDUAL MEMBER BRANCHES
+          |
+          | Members commit and push their changes
+          | and raise pull requests
+          v
+TEAM LEADER'S TEAM BRANCH
+          |
+          | Team leader reviews and merges
+          | member contributions
+          v
+FINAL TEAM PULL REQUEST
+          |
+          | Team leader raises a PR to the
+          | corresponding original team branch
+          v
+ORIGINAL NIRMAN REPOSITORY
 ```
-*(Runs on `http://localhost:3001`. Automatically downloads `locations.db` on first boot if missing)*
 
-**3. React Frontend**
-```bash
-cd frontend
-npm run dev
+---
+
+## Important Instructions
+
+### Repository Setup
+
+- The team leader must fork the original repository.
+- Team members must clone the **team leader's fork**, not create separate forks for this workflow.
+- The team leader must add the original NIRMAN repository as the `upstream` remote.
+- The team leader must fetch the latest branches from `upstream` and set up the assigned team branch.
+- Team members must accept their collaborator invitations before attempting to push branches to the team leader's fork.
+- Every team must use the branch assigned by the organizers.
+
+### Branching and Contribution Rules
+
+- Every member must work on an individual branch.
+- Do not commit directly to the team's shared branch.
+- Members must push their individual branches to the team leader's fork.
+- Member pull requests must target the team's shared branch in the team leader's fork.
+- Only the team leader should merge member pull requests into the shared team branch, unless the team explicitly agrees otherwise.
+- New commits pushed to a member's branch automatically update that member's existing pull request.
+- Keep your working branch synchronized with the team's shared branch to minimize merge conflicts.
+- Do not overwrite another member's work or modify another team's work.
+
+### Final Submission Rules
+
+- Only the team leader is responsible for raising the final team pull request.
+- The final pull request must originate from the team's shared branch in the team leader's fork.
+- The destination must be the corresponding team branch in the original NIRMAN repository.
+- **Do not target `main` with team pull requests.**
+- The original repository's `main` branch is protected and reserved for organizer-managed integration.
+- Before creating a pull request, always verify both the source repository and branch and the destination repository and branch.
+- Squash unnecessary commits before final submission if appropriate.
+- An open pull request or a push does not automatically count as a final submission. Follow the organizers' final submission announcement.
+
+---
+
+## Pull Request Destinations
+
+There are two types of pull requests in this workflow.
+
+| Pull request | Head (Source) | Base (Target) |
+|---|---|---|
+| Member contribution | Member's individual branch in the team leader's fork | Team's shared branch in the team leader's fork |
+| Final team submission | Team's shared branch in the team leader's fork | Matching team branch in the original NIRMAN repository |
+
+### Example
+
+Suppose the assigned team branch is `team_alpha`.
+
+**Member contribution:**
+
+```text
+Head repository: team-leader/Nirman_6.0
+Head branch:     member-subhra
+
+Base repository: team-leader/Nirman_6.0
+Base branch:     team_alpha
 ```
-*(Runs on `http://localhost:5173`)*
 
----
+**Final team submission:**
 
-## Testing
+```text
+Head repository: team-leader/Nirman_6.0
+Head branch:     team_alpha
 
-The AI routing logic contains deterministic tests to ensure hazard avoidance remains mathematically sound.
-
-To run the route scoring tests:
-```bash
-cd hazardlens-ai
-python tests/test_route_scoring.py
+Base repository: NirmanSilicon/Nirman_6.0
+Base branch:     team_alpha
 ```
-**These tests validate:**
-- Standard hazard avoidance behavior
-- Rejection of hazardous-only routes
-- Selection logic among multiple safe routes
-- Navigating multiple disjoint hazards
-- Ensuring alternative routes terminate at the correct destination
-- Proper Safe/Unsafe mathematical classification
+
+**Important:** The final PR must target `team_alpha` in the original repository, not `main`.
 
 ---
 
-## Data Sources
+## Repository Structure
 
-The 1.48 million record location database was meticulously built from government geographic datasets used by the project (including LGD / PMGSY data). The raw Parquet files used to generate the SQLite database are intentionally excluded from Git due to their massive size.
+The original repository is a shared monorepo.
 
----
+```text
+.
+├── README.md
+├── CONTRIBUTING.md
+├── docs/
+│   └── submission-guidelines.md
+├── .github/
+│   └── PULL_REQUEST_TEMPLATE.md
+└── teams/
+|   └── README.md
+```
 
-## Security
-
-- **Never** commit `.env` files.
-- **Never** commit AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`).
-- **Never** commit MongoDB URIs or JWT secrets.
-- `locations.db` is intentionally excluded from Git.
-- Raw Parquet datasets are excluded from Git.
-- In production, rely on AWS IAM roles or equivalent mechanisms rather than hardcoded environment variables.
-
----
-
-## Why HazardLens Matters
-
-A hazard being reported is not enough. People need to know whether their intended route is affected and what safer alternative they can take. 
-
-HazardLens bridges the gap between:
-**Hazard Detection → Geographic Context → Route Risk → Actionable Navigation**
-
-**Social Impact:**
-- Safer movement for civilians during natural disasters.
-- Improved real-time awareness of localized hazards.
-- Far better rural location search coverage for emergency logistics.
-- Faster conversion of raw visual evidence into actionable routing information.
-- Direct support for communities and emergency responders making location-aware decisions.
+The exact project structure may evolve during the event. Follow the existing repository organization and the instructions provided by the organizers.
 
 ---
 
-## Technology Stack
+## Git Safety and Collaboration Rules
 
-| Domain | Technologies |
+All participants must follow these rules:
+
+- Never commit API keys, passwords, access tokens, private data, or credentials directly into the repository.
+- Use environment variables for sensitive configuration.
+- Never push real `.env` files. Provide an `.env.example` file when configuration documentation is required.
+- Do not push entire machine-learning datasets or other unnecessarily large files to GitHub. Use appropriate external storage instead.
+- Do not overwrite another team's work.
+- If you accidentally modify another team's files, restore or unstage those changes before raising a pull request.
+- Communicate with your team before making changes that affect shared components.
+- Use meaningful commit messages and descriptive pull request titles (refer to `.github/PULL_REQUEST_TEMPLATE.md`).
+- Include relevant testing information in pull request descriptions.
+- Resolve merge conflicts carefully rather than blindly accepting one side of the changes.
+
+GitHub branch protection and automated checks may be used to enforce review and contribution rules. These mechanisms do not provide folder-level GitHub permissions.
+
+---
+
+## Pull Request and Review Guidelines
+
+Every pull request must:
+
+- Have a meaningful title and description.
+- Explain the changes introduced.
+- Mention relevant testing performed.
+- Identify blockers, limitations, or pending work, if any.
+- Follow the repository's pull request template.
+
+Team leaders are responsible for reviewing member contributions and managing merges into their team's shared branch.
+
+Organizers will review final team pull requests and manage integration into the original repository's team branches.
+
+---
+
+## Progress and Communication
+
+- Use GitHub issues to describe tasks, track progress, and report blockers.
+- Use pull requests to discuss and review proposed changes.
+- Coordinate with your team leader before making changes to shared components.
+- For implementation questions, use your team's issue or pull request.
+- For hackathon-wide questions and documentation corrections, contact the organizers through the official communication channel.
+
+---
+
+## Event Details
+
+| Detail | Information |
 |---|---|
-| **Frontend** | React, Vite, MapLibre |
-| **Backend** | Node.js, Express |
-| **AI** | Python, FastAPI, Pydantic, YOLOv8 |
-| **Routing** | OSRM (Open Source Routing Machine) |
-| **Location Search** | SQLite, FTS5 |
-| **Application Data** | MongoDB |
-| **Cloud Storage** | Amazon S3 |
+| Event | HACKNATION, 2026 |
+| date | 28-11-2026 to 29-11-2026 |
+| Submission deadline and timeline | check `docs/submission-timeline.md` |
+| Official communication channel | Through whatsapp group (contact organizers if not added) |
+
+Follow official announcements for submission deadlines and any changes to the workflow.
 
 ---
 
-## Development Notes
+## Need Help?
 
-- The location database (`locations.db`) is treated as a prebuilt asset. It is distributed through S3 because of its size. The backend downloads it automatically when required.
-- The Python AI services (`hazardlens-ai` and `ai_service`) are entirely decoupled from the Node.js backend and communicate exclusively via HTTP REST APIs.
+Contact the event organizers if:
 
----
+- Your assigned team branch is missing. check `teams/README.md`
+- Your collaborator invitation is not working.
+- You cannot push changes to the team leader's fork.
+- You encounter unexpected repository access or permission issues.
+- You are unsure about the correct pull request destination.
+- You encounter a merge conflict that cannot be resolved within your team.
 
-## Project Vision
+**Do not independently change the repository structure, create replacement branches, or modify the contribution workflow to work around access issues. Contact the organizers first.**
 
-*"Navigation should not only tell people how to get somewhere — it should help them understand whether that route is safe."*
-
-HazardLens combines hazard intelligence, rich geographic data, visual evidence, dynamic routing, and AI-based risk assessment to turn static hazard information into intelligent, actionable route decisions.
+Happy building, and good luck with HACKNATION 2026!

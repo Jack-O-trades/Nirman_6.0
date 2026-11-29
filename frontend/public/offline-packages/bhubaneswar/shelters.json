@@ -1,0 +1,29 @@
+[
+  {
+    "id": "sh-osdma-001",
+    "name": "OSDMA Cyclone Shelter - Unit 4",
+    "type": "official_shelter",
+    "capacity": 450,
+    "latitude": 20.2812,
+    "longitude": 85.8315,
+    "updatedAt": "2026-11-28T12:00:00.000Z"
+  },
+  {
+    "id": "sh-osdma-002",
+    "name": "Kalinga Stadium Relief Hub",
+    "type": "official_shelter",
+    "capacity": 1200,
+    "latitude": 20.2905,
+    "longitude": 85.8245,
+    "updatedAt": "2026-11-28T12:00:00.000Z"
+  },
+  {
+    "id": "sh-osdma-003",
+    "name": "Saheed Nagar Community Shelter",
+    "type": "official_shelter",
+    "capacity": 300,
+    "latitude": 20.2889,
+    "longitude": 85.8472,
+    "updatedAt": "2026-11-28T12:00:00.000Z"
+  }
+]
