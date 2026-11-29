@@ -2,12 +2,12 @@ import PathFinder from 'geojson-path-finder'
 import buffer from '@turf/buffer'
 import booleanIntersects from '@turf/boolean-intersects'
 import distance from '@turf/distance'
-import { point, featureCollection } from '@turf/helpers'
+import { point, lineString, featureCollection } from '@turf/helpers'
 import { offlineDb } from '@/lib/offlineDb'
 import { getPackageFreshness } from '@/services/regionalPackageService'
 
 const DEFAULT_REGION_ID = 'odisha-bhubaneswar-block'
-const DEFAULT_HAZARD_BUFFER_KM = 0.25 // 250m safety buffer around point hazards
+const DEFAULT_HAZARD_BUFFER_KM = 0.20 // 200m safety buffer matching map hazard zone
 const MAX_SNAP_DISTANCE_KM = 2.0      // Refuse to snap if user is > 2km outside downloaded roads
 const AVG_EVAC_SPEED_MPS = 8.33       // ~30 km/h conservative disaster-condition travel speed
 
@@ -95,7 +95,7 @@ function runLocalPathFinder(roadsFC, startCoord, endCoord) {
 export async function calculateOfflineRoute(
     startCoord,
     endCoord,
-    { regionId = DEFAULT_REGION_ID, extraHazardPoint = null } = {}
+    { regionId = DEFAULT_REGION_ID, extraHazardPoint = null, includeCachedHazards = true } = {}
 ) {
     const pkg = await offlineDb.regionalPackages.get(regionId)
     const roadRecord = await offlineDb.roadNetworks.get(regionId)
@@ -108,10 +108,28 @@ export async function calculateOfflineRoute(
     }
 
     const freshness = getPackageFreshness(pkg.lastUpdatedAt)
-    const storedHazards = await offlineDb.hazards.where('regionId').equals(regionId).toArray()
+    const [storedHazards, queueItems] = includeCachedHazards
+        ? await Promise.all([
+            offlineDb.hazards.where('regionId').equals(regionId).toArray(),
+            offlineDb.syncQueue.toArray(),
+        ])
+        : [[], []]
+
+    const pendingHazards = (queueItems || [])
+        .filter((item) => item?.payload?.coordinates?.lat != null && item?.payload?.coordinates?.lng != null)
+        .map((item) => ({
+            id: `sync-${item.localId}`,
+            type: item.payload.hazardType || item.payload.type || 'other',
+            title: item.payload.title || 'Pending Offline Report',
+            coordinates: [Number(item.payload.coordinates.lng), Number(item.payload.coordinates.lat)],
+            verificationStatus: 'pending_sync',
+            updatedAt: item.createdAt,
+        }))
+
+    const activeHazards = [...storedHazards, ...pendingHazards]
 
     // Build Turf.js hazard buffer polygons
-    const hazardBuffers = storedHazards.map(buildHazardBuffer).filter(Boolean)
+    const hazardBuffers = activeHazards.map(buildHazardBuffer).filter(Boolean)
     if (extraHazardPoint && extraHazardPoint.length >= 2) {
         hazardBuffers.push(buffer(point(extraHazardPoint), DEFAULT_HAZARD_BUFFER_KM, { units: 'kilometers' }))
     }
@@ -151,6 +169,31 @@ export async function calculateOfflineRoute(
             features: [{ type: 'Feature', geometry: safePath.geometry }],
         }
 
+        // Also compute the unfiltered direct path so intersecting roads render in red
+        const unsafeRoutes = []
+        if (hazardBuffers.length > 0) {
+            const directPath = runLocalPathFinder(allRoads, startCoord, endCoord)
+            if (directPath?.geometry?.coordinates?.length > 1) {
+                const directLine = lineString(directPath.geometry.coordinates)
+                const crossesHazard = hazardBuffers.some((hzPoly) => {
+                    try {
+                        return booleanIntersects(directLine, hzPoly)
+                    } catch {
+                        return false
+                    }
+                })
+                if (crossesHazard) {
+                    unsafeRoutes.push({
+                        id: 'offline-unsafe-0',
+                        geometry: directPath.geometry,
+                        distance: directPath.distance,
+                        duration: directPath.duration,
+                        safety: 'UNSAFE',
+                    })
+                }
+            }
+        }
+
         const recommended = {
             id: 'offline-local-0',
             geometry: safePath.geometry,
@@ -177,8 +220,8 @@ export async function calculateOfflineRoute(
             recommended_route: recommended,
             route: null,
             alternatives: [],
-            unsafe_routes: [],
-            hazards: storedHazards,
+            unsafe_routes: unsafeRoutes,
+            hazards: activeHazards,
             distance: safePath.distance,
             duration: safePath.duration,
             steps: recommended.steps,
@@ -209,7 +252,7 @@ export async function calculateOfflineRoute(
         route: null,
         alternatives: [],
         unsafe_routes: unsafeRoutes,
-        hazards: storedHazards,
+        hazards: activeHazards,
         distance: null,
         duration: null,
         steps: [],
